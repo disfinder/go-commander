@@ -73,8 +73,13 @@ A file manager with two panels. The left panel shows the first directory and
 the right panel the second. A directory that is not given is the current one.
 
 Options:
-  -h, --help      show this help and exit
-  -V, --version   show the version and exit
+      --skin FILE     take the colours and lines from a skin file
+      --keymap FILE   take the keys from a keymap file
+  -h, --help          show this help and exit
+  -V, --version       show the version and exit
+
+  Skin and keymap files are the ones Midnight Commander uses. What they say
+  about things this program does not have is ignored.
 
 Keys:
   Up, Down, PgUp, PgDn, Home, End   move the cursor
@@ -109,8 +114,12 @@ func Main(args []string, sys System) int {
 	}
 
 	var dirs []string
+	var skinFile, keymapFile string
 	options := true
-	for _, arg := range args[min(1, len(args)):] {
+	rest := args[min(1, len(args)):]
+	for i := 0; i < len(rest); i++ {
+		arg := rest[i]
+		name, value, hasValue := strings.Cut(arg, "=")
 		switch {
 		case !options || arg == "-" || !strings.HasPrefix(arg, "-"):
 			dirs = append(dirs, arg)
@@ -122,12 +131,55 @@ func Main(args []string, sys System) int {
 		case arg == "-h" || arg == "--help":
 			fmt.Fprint(sys.Stdout, usage)
 			return 0
+		case name == "--skin" || name == "--keymap":
+			if !hasValue {
+				if i++; i == len(rest) {
+					return fail("option %s needs the name of a file", name)
+				}
+				value = rest[i]
+			}
+			if name == "--skin" {
+				skinFile = value
+			} else {
+				keymapFile = value
+			}
 		default:
 			return fail("unknown option %s\nTry '%s --help'.", arg, Name)
 		}
 	}
 	if len(dirs) > 2 {
 		return fail("at most two directories can be given")
+	}
+
+	look := theme.Default()
+	if skinFile != "" {
+		data, err := os.ReadFile(skinFile)
+		if err != nil {
+			return fail("%s: %s", skinFile, fsops.Reason(err))
+		}
+		if look, err = theme.FromSkin(data); err != nil {
+			return fail("%s: %v", skinFile, err)
+		}
+	}
+
+	keymap := keys.Default()
+	if keymapFile != "" {
+		data, err := os.ReadFile(keymapFile)
+		if err != nil {
+			return fail("%s: %s", keymapFile, fsops.Reason(err))
+		}
+		problems, err := keymap.ApplyKeymap(data)
+		if err != nil {
+			return fail("%s: %v", keymapFile, err)
+		}
+		// A keymap must not lock the user in.
+		if len(keymap.Keys(keys.Quit)) == 0 {
+			keymap.Bind(tty.F(10), keys.Quit)
+			problems = append(problems, "no key is left to quit with, so F10 still does")
+		}
+		for _, problem := range problems {
+			fmt.Fprintf(sys.Stderr, "%s: %s: %s\n", Name, keymapFile, problem)
+		}
 	}
 
 	// The directories are read before the terminal is taken over, so that
@@ -151,8 +203,8 @@ func Main(args []string, sys System) int {
 	}
 	m := &manager{
 		sys:    &sys,
-		disp:   ui.NewDisplay(scr, theme.Default()),
-		keys:   keys.Default(),
+		disp:   ui.NewDisplay(scr, look),
+		keys:   keymap,
 		panels: panels,
 	}
 	m.run()

@@ -94,3 +94,31 @@ func TestEscPrefix(t *testing.T) {
 		}
 	})
 }
+
+// Escape typed twice in quick succession reaches us as one key: Alt with
+// Escape. It means what two Escapes mean, a plain Escape.
+func TestEscPrefixTakesAltEscapeForEscape(t *testing.T) {
+	now := time.Unix(1000, 0)
+	altEsc := Named(KeyEsc).With(Alt)
+
+	e := escPrefix{timeout: DefaultEscTimeout}
+	if k, ok := e.feed(altEsc, now); !ok || k != Named(KeyEsc) {
+		t.Errorf("Alt-Escape gave %v, %v; want Escape at once", k, ok)
+	}
+	if e.pending {
+		t.Errorf("nothing may be left waiting after Alt-Escape")
+	}
+
+	// The same when an Escape is already waiting.
+	e.feed(Named(KeyEsc), now)
+	if k, ok := e.feed(altEsc, now); !ok || k != Named(KeyEsc) || e.pending {
+		t.Errorf("Escape and then Alt-Escape gave %v, %v, pending %v", k, ok, e.pending)
+	}
+
+	// With the prefix switched off, Alt-Escape is still Escape: there is no
+	// other key it could be.
+	off := escPrefix{}
+	if k, ok := off.feed(altEsc, now); !ok || k != Named(KeyEsc) {
+		t.Errorf("with the prefix off, Alt-Escape gave %v, %v", k, ok)
+	}
+}

@@ -90,6 +90,10 @@ func (k Key) Rune() (r rune, ok bool) {
 	return rune(k.Code), true
 }
 
+// Function returns n if the key is function key n, with or without
+// modifiers, and 0 if it is another key.
+func (k Key) Function() int { return fnumber(k.Code) }
+
 // fnumber returns n for function key n, or 0 if c is not a function key.
 func fnumber(c Code) int {
 	if c > KeyF1 || c < KeyF24 {
@@ -215,6 +219,13 @@ var compatWords = map[string]Key{
 	"kpdown":       Named(KeyDown),
 	"kpleft":       Named(KeyLeft),
 	"kpright":      Named(KeyRight),
+
+	// The corners of the number pad, by the names terminal descriptions
+	// give them. Its middle key, "b2", has no counterpart.
+	"a1": Named(KeyHome),
+	"a3": Named(KeyPageUp),
+	"c1": Named(KeyEnd),
+	"c3": Named(KeyPageDown),
 }
 
 var modWords = map[string]Mod{

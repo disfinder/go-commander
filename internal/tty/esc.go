@@ -37,6 +37,11 @@ func digitKey(c Code) (Key, bool) {
 // feed takes the next key from the terminal. It returns the key to deliver,
 // or ok == false if the key was an Escape that now waits for a second key.
 func (e *escPrefix) feed(k Key, now time.Time) (out Key, ok bool) {
+	// Escape typed twice in a row can reach us as one key, Alt with Escape.
+	if k == Named(KeyEsc).With(Alt) {
+		e.pending = false
+		return Named(KeyEsc), true
+	}
 	if !e.pending {
 		if k == Named(KeyEsc) && e.timeout > 0 {
 			e.pending, e.since = true, now

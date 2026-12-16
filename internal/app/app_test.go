@@ -1211,3 +1211,147 @@ func TestNoTerminal(t *testing.T) {
 		t.Errorf("exit code %d, stderr %q", code, w.stderr.String())
 	}
 }
+
+const testSkin = `
+[skin]
+description = app test
+[core]
+_default_ = black;lightgray
+selected = white;blue
+marked = red
+[dialog]
+_default_ = white;magenta
+[buttonbar]
+hotkey = yellow;black
+button = black;cyan
+[filehighlight]
+directory = blue;;bold
+[Lines]
+horiz = =
+vert = !
+lefttop = +
+righttop = +
+leftbottom = +
+rightbottom = +
+`
+
+func TestSkinOption(t *testing.T) {
+	for _, form := range []string{"two words", "one word"} {
+		w := newWorld(t, 80, 12)
+		w.write("my.ini", testSkin)
+		args := []string{"--skin", w.path("my.ini"), w.left, w.right}
+		if form == "one word" {
+			args = []string{"--skin=" + w.path("my.ini"), w.left, w.right}
+		}
+		w.scr.Script().Snap("start").Key(kDown, tty.F(8)).Snap("dialog").Key(kEsc, kQuit)
+		if code := w.start(args...); code != 0 {
+			t.Fatalf("%s: exit code %d, stderr %q", form, code, w.stderr.String())
+		}
+
+		// The lines of the skin, and its colours.
+		contains(t, line(w.snap("start"), 0), "+ ~/left ====", "=++ ~/right ===")
+		contains(t, line(w.snap("start"), 3), "! docs/")
+		lightgray, blue, black := tty.Palette(7), tty.Palette(4), tty.Palette(0)
+		for name, check := range map[string]struct {
+			x, y int
+			want tty.Style
+		}{
+			"the frame":               {0, 0, tty.Style{Fg: black, Bg: lightgray}},
+			"an empty row":            {5, 8, tty.Style{Fg: black, Bg: lightgray}},
+			"the cursor":              {5, 3, tty.Style{Fg: tty.Palette(15), Bg: blue}},
+			"a file":                  {5, 4, tty.Style{Fg: black, Bg: lightgray}},
+			"a key in the hints":      {1, 11, tty.Style{Fg: tty.Palette(11), Bg: black}},
+			"a label in the hints":    {4, 11, tty.Style{Fg: black, Bg: tty.Palette(6)}},
+			"the way up, a directory": {5, 2, tty.Style{Fg: blue, Bg: lightgray, Attrs: tty.AttrBold}},
+		} {
+			if got := w.scr.StyleAt(check.x, check.y); got != check.want {
+				t.Errorf("%s: %s has style %+v, want %+v", form, name, got, check.want)
+			}
+		}
+		contains(t, w.snap("dialog"), "+ Delete ====")
+	}
+}
+
+func TestSkinOptionErrors(t *testing.T) {
+	w := newWorld(t, 80, 12)
+	w.write("bad.ini", "[core]\nselected = blak;cyan\n")
+	opened := false
+	sys := w.system()
+	sys.Open = func() (tty.Screen, error) { opened = true; return w.scr, nil }
+
+	tests := []struct {
+		name string
+		args []string
+		want []string // all in the error message
+	}{
+		{"a file that is not there", []string{"--skin", w.path("missing.ini")}, []string{"missing.ini", "no such file"}},
+		{"a file with a mistake", []string{"--skin", w.path("bad.ini")}, []string{"bad.ini", "[core] selected", `"blak"`}},
+		{"no file name", []string{"--skin"}, []string{"--skin", "file"}},
+		{"no keymap name", []string{w.left, "--keymap"}, []string{"--keymap", "file"}},
+		{"a keymap that is not there", []string{"--keymap=" + w.path("missing.keymap")}, []string{"missing.keymap", "no such file"}},
+		{"a keymap with a mistake", []string{"--keymap", w.path("bad.ini") + "x"}, []string{"bad.inix"}},
+	}
+	for _, tt := range tests {
+		w.stderr.Reset()
+		if code := Main(append([]string{Name}, tt.args...), sys); code != 1 {
+			t.Errorf("%s: exit code %d, want 1", tt.name, code)
+		}
+		for _, want := range tt.want {
+			if !strings.Contains(w.stderr.String(), want) {
+				t.Errorf("%s: stderr %q lacks %q", tt.name, w.stderr.String(), want)
+			}
+		}
+	}
+	if opened {
+		t.Errorf("the terminal was taken over although an option was wrong")
+	}
+}
+
+func TestKeymapOption(t *testing.T) {
+	w := newWorld(t, 80, 12)
+	w.write("my.keymap", `
+[filemanager]
+Quit = q
+Copy = ctrl-y
+Delete = f8; hyper-d
+Help = f3
+[panel]
+Down = j; down
+`)
+	w.scr.Script().
+		Key(tty.F(10)). // no longer quits
+		Key(tty.F(3)).  // belongs to something this program does not have: nothing happens
+		Key(tty.Char('j'), tty.Char('j')).Snap("moved").
+		Key(tty.CtrlKey('y')).Snap("copy").Key(kEsc).
+		Key(tty.Char('q'))
+	if code := w.start("--keymap", w.path("my.keymap"), w.left, w.right); code != 0 {
+		t.Fatalf("exit code %d, stderr %q", code, w.stderr.String())
+	}
+
+	contains(t, status(w.snap("moved")), "a.txt")
+	contains(t, w.snap("copy"), `Copy "a.txt" to:`)
+	// The hints show the keys that are bound now; an action without a key
+	// has no hint.
+	if got, want := line(w.snap("moved"), -1), " F4 Edit  Ctrl-Y Copy  F6 Move  F7 New dir  F8 Delete  q Quit"; got != want {
+		t.Errorf("hints: %q, want %q", got, want)
+	}
+	if len(w.ran) != 0 {
+		t.Errorf("F3 ran %q although the keymap gave the key away", w.ran)
+	}
+	// What could not be read is said, with the file and the place.
+	want := Name + ": " + w.path("my.keymap") + ": [filemanager] Delete: key name \"hyper-d\": \"hyper\" is not a modifier (ctrl, alt, shift)\n"
+	if got := w.stderr.String(); got != want {
+		t.Errorf("stderr %q, want %q", got, want)
+	}
+}
+
+func TestKeymapThatLeavesNoWayOut(t *testing.T) {
+	w := newWorld(t, 80, 12)
+	w.write("trap.keymap", "[filemanager]\nQuit =\n")
+	w.scr.Script().Snap("start").Key(kQuit)
+	if code := w.start("--keymap", w.path("trap.keymap"), w.left, w.right); code != 0 {
+		t.Fatalf("exit code %d", code)
+	}
+	contains(t, line(w.snap("start"), -1), "F10 Quit")
+	contains(t, w.stderr.String(), "trap.keymap", "F10")
+}

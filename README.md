@@ -78,6 +78,25 @@ dialog without doing anything.
   (so F6 and a new name renames), `~` is your home directory, and a path that ends in a
   separator is a directory, which is created if it is missing.
 
+### Skins and keymaps of Midnight Commander
+
+If you have skin or keymap files for Midnight Commander, `gocmd` can use them:
+
+    gocmd --skin /usr/share/mc/skins/dark.ini --keymap ~/my.keymap
+
+Both are given by file name; nothing is searched for and nothing is read that you did not
+name.
+
+- A skin sets the colours and the line characters. `gocmd` uses the groups `[core]`,
+  `[dialog]`, `[error]`, `[statusbar]`, `[buttonbar]`, `[filehighlight]` (the entries for
+  directories, links, broken links, programs and devices), `[aliases]` and `[Lines]`. The
+  rest of a skin is about things `gocmd` does not have and is ignored. The layout of the
+  screen stays `gocmd`'s own.
+- A keymap sets the keys. `gocmd` reads the groups `[filemanager]` and `[panel]`. An
+  action that the file names gets exactly the keys the file gives it. A key that the file
+  gives to something `gocmd` does not have does nothing. Key names that cannot be read are
+  reported when the program starts.
+
 ## Building
 
     go build ./cmd/gocmd
@@ -101,8 +120,8 @@ or Xcode, so for those only the library packages are compiled.
   to work. Windows in particular has had no testing at all, and there is no way yet to
   change to another drive from inside the program.
 - No menus, no command line, no mouse, no built-in viewer or editor, no archives, no
-  network file systems, no configuration file.
-- The colours and the keys cannot be changed yet.
+  network file systems.
+- No configuration file. Colours and keys can be changed only with the two options above.
 
 ## Where the code comes from
 
@@ -116,6 +135,14 @@ Everything in this repository was written for it. Two things should be known abo
   extra key-name spellings its keymap files use (listed separately in
   `internal/tty/key.go`), and Escape working as a prefix key (Esc then a digit is a
   function key).
+- Reading skin and keymap files needs the names those files use. The skin format was
+  taken from the "Skins" section of Midnight Commander's manual page. The manual does not
+  list the action names of keymap files, so those were read off the keymap file installed
+  with Midnight Commander: the names only, for the two groups `gocmd` reads. No colours and
+  no key bindings were taken; the built-in look and keys are `gocmd`'s own.
+- Two tests read the skins and keymaps of a Midnight Commander that is installed on the
+  machine, to check that real files load. They are skipped where there is none, and no such
+  file is part of this repository.
 
 ## License
 

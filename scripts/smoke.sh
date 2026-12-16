@@ -124,6 +124,12 @@ wait_for 'Delete "made here"?'
 press Enter
 wait_until test ! -e "$home/left/made here"
 
+echo "smoke: Esc typed twice closes a dialog at once"
+press F8
+wait_for "[ Delete ]"
+press Escape Escape
+wait_until sh -c '! tmux -L "$0" capture-pane -p -t main | grep -qF "[ Delete ]"' "$sock"
+
 echo "smoke: edit (F4)"
 press Home Down Down
 wait_for "6 bytes"

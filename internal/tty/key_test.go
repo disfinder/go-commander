@@ -236,3 +236,40 @@ func TestKeyStringRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyFunction(t *testing.T) {
+	for n := 1; n <= 24; n++ {
+		if got := F(n).Function(); got != n {
+			t.Errorf("F(%d).Function() = %d", n, got)
+		}
+	}
+	if got := F(5).With(Shift).Function(); got != 5 {
+		t.Errorf("a modifier must not change the number: %d", got)
+	}
+	for _, k := range []Key{{}, Char('5'), Char('f'), Named(KeyEnter), Named(KeyRight), {Code: KeyF24 - 1}} {
+		if got := k.Function(); got != 0 {
+			t.Errorf("%v.Function() = %d, want 0", k, got)
+		}
+	}
+}
+
+// The corners of the number pad have names of their own in keymap files
+// written for Midnight Commander: the names terminal descriptions give them.
+func TestParseKeyNumberPadCorners(t *testing.T) {
+	for name, want := range map[string]Key{
+		"a1":      Named(KeyHome),
+		"a3":      Named(KeyPageUp),
+		"c1":      Named(KeyEnd),
+		"c3":      Named(KeyPageDown),
+		"ctrl-a1": Named(KeyHome).With(Ctrl),
+		"A1":      Named(KeyHome),
+	} {
+		got, err := ParseKey(name)
+		if err != nil || got != want {
+			t.Errorf("ParseKey(%q) = %v, %v; want %v", name, got, err, want)
+		}
+	}
+	if _, err := ParseKey("b2"); err == nil {
+		t.Errorf("the middle of the number pad has no counterpart and must stay unknown")
+	}
+}

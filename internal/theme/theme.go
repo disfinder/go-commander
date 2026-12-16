@@ -24,8 +24,8 @@ const (
 type Bar struct {
 	Style tty.Style
 	// KeepFg keeps the row's own foreground colour, so that the kind of a
-	// file can still be seen under the bar. Style then only gives the
-	// background and extra attributes.
+	// file can still be seen under the bar. Style then only gives extra
+	// attributes and, unless it is the default colour, the background.
 	KeepFg bool
 }
 
@@ -160,7 +160,9 @@ func (t *Theme) RowStyle(kind Kind, marked, cursor, active bool) tty.Style {
 	if !bar.KeepFg {
 		return bar.Style
 	}
-	st.Bg = bar.Style.Bg
+	if !bar.Style.Bg.IsDefault() {
+		st.Bg = bar.Style.Bg
+	}
 	st.Attrs |= bar.Style.Attrs
 	return st
 }

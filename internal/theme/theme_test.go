@@ -20,6 +20,7 @@ func TestRowStyle(t *testing.T) {
 	}
 	th.Kinds[File] = tty.Style{}
 	th.Kinds[Dir] = tty.Style{Fg: red, Attrs: tty.AttrBold}
+	th.Kinds[Special] = tty.Style{Fg: green, Bg: red}
 
 	tests := []struct {
 		name                   string
@@ -42,6 +43,8 @@ func TestRowStyle(t *testing.T) {
 		{"without focus a marked row under the cursor keeps the marked colour", Dir, true, true, false,
 			tty.Style{Fg: green, Attrs: tty.AttrBold | tty.AttrDim}},
 		{"an unknown kind is drawn as a plain file", Kind(99), false, false, true, tty.Style{}},
+		{"a bar without a background of its own leaves the row's alone", Special, false, true, false,
+			tty.Style{Fg: green, Bg: red, Attrs: tty.AttrDim}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

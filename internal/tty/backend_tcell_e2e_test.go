@@ -119,3 +119,30 @@ func TestBackendDeliversKeys(t *testing.T) {
 		}
 	}
 }
+
+// The bytes a terminal sends for Escape typed twice in a row, and for Escape
+// followed by a key, as they reach the program in one piece.
+func TestBackendEscapeSequencesTypedFast(t *testing.T) {
+	steps := []struct {
+		name string
+		raw  string
+		want Key
+	}{
+		{"Escape twice is one Escape", "\x1b\x1b", Named(KeyEsc)},
+		{"Escape and a digit is a function key", "\x1b5", F(5)},
+		{"Escape and 0 is F10", "\x1b0", F(10)},
+		{"Escape and a letter is Alt with the letter", "\x1bx", AltKey('x')},
+	}
+	for _, st := range steps {
+		mt, scr := newMockBackend(t, 20, 5)
+		mt.SendRaw([]byte(st.raw))
+		if got := nextKey(scr); got != (EventKey{Key: st.want}) {
+			t.Errorf("%s: got %#v, want key %v", st.name, got, st.want)
+		}
+		// And nothing else: no second key from the same bytes.
+		mt.KeyTap(vt.KeyX)
+		if got := nextKey(scr); got != (EventKey{Key: Char('x')}) {
+			t.Errorf("%s: a stray key followed: %#v", st.name, got)
+		}
+	}
+}

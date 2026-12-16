@@ -96,8 +96,11 @@ Keys:
   Alt-.   show or hide hidden files      Ctrl-L  paint the screen afresh
 
   Copy, move and delete work on the marked files, or on the file under the
-  cursor if none is marked. Esc followed by a digit is the function key with
-  that number (Esc 0 is F10), for keyboards without function keys.
+  cursor if none is marked.
+
+  Esc followed by a digit is the function key with that number (Esc 0 is
+  F10), and Esc followed by another key is Alt with that key. Esc on its own
+  takes effect after half a second; press it twice to have it at once.
 
 Environment:
   PAGER            the program that F3 shows a file with (default: less)

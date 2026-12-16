@@ -56,8 +56,9 @@ Go supports, with no C code.
 | Alt-. | show or hide hidden files |
 
 On a keyboard without function keys, press Esc and then a digit: Esc 5 is F5, Esc 0 is F10.
-Because Esc may be the start of such a pair, Esc on its own takes effect after half a
-second. Press it twice to have it at once.
+Esc followed by any other key is Alt with that key, for terminals that keep the Alt key to
+themselves: Esc and then `.` shows hidden files. Because Esc may be the start of such a
+pair, Esc on its own takes effect after half a second. Press it twice to have it at once.
 
 In a dialog, Tab and the arrow keys move between the buttons, Enter presses the one that
 is highlighted, and the underlined letter of a button presses it directly. Esc closes the

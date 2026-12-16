@@ -310,7 +310,6 @@ func (r *reporter) Conflict(c fsops.Conflict) fsops.Answer {
 	case 3:
 		return fsops.SkipAll
 	}
-	r.stopped = true
 	return fsops.Stop
 }
 
@@ -339,7 +338,6 @@ func (r *reporter) Failed(err error) fsops.Recovery {
 	case 2:
 		return fsops.SkipErrors
 	}
-	r.stopped = true
 	return fsops.StopJob
 }
 

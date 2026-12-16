@@ -840,6 +840,29 @@ func TestViewFallsBackToAnotherViewer(t *testing.T) {
 	}
 }
 
+func TestViewerThatFailsForAnotherReasonIsNotReplaced(t *testing.T) {
+	w := newWorld(t, 80, 14)
+	w.run = func(argv []string) error { return errors.New("exec format error") }
+	w.scr.Script().Key(kDown, kDown, tty.F(3)).Snap("failed").Key(kEnter, kQuit)
+	w.start()
+	if len(w.ran) != 1 {
+		t.Errorf("ran %q: only a program that is not installed is a reason to try the next one", w.ran)
+	}
+	contains(t, w.snap("failed"), "╭ Cannot run the viewer ", "exec format error")
+}
+
+func TestEditorThatEndsAtOnceIsNotWaitedFor(t *testing.T) {
+	// An editor that hands the file to a window of its own ends at once,
+	// and there is nothing on the terminal to read.
+	w := newWorld(t, 80, 12)
+	w.tick = time.Millisecond
+	w.scr.Script().Key(kDown, kDown, tty.F(4), kQuit)
+	w.start()
+	if len(w.ran) != 1 || w.waits != 0 {
+		t.Errorf("ran %d programs and asked for Enter %d times, want 1 and 0", len(w.ran), w.waits)
+	}
+}
+
 func TestProgramThatCannotBeRun(t *testing.T) {
 	w := newWorld(t, 80, 14)
 	w.env["PAGER"] = "no-such-pager"
@@ -948,6 +971,10 @@ func TestStoppingACopy(t *testing.T) {
 		w.scr.Script().Snap("after").Key(kQuit)
 		w.start()
 
+		// The question stands alone: the progress box steps aside for it.
+		if strings.Contains(w.snap("ask"), "Copying") {
+			t.Errorf("the progress box shows behind the question:\n%s", w.snap("ask"))
+		}
 		wantDialog(t, w.snap("ask"), "Stop", `
 ╭ Stop ──────────────────╮
 │ Stop copying?          │
@@ -964,6 +991,25 @@ func TestStoppingACopy(t *testing.T) {
 		if marked := strings.Contains(w.snap("after"), "marked"); marked == finished {
 			t.Errorf("answer %q: marks left=%v:\n%s", answer, marked, w.snap("after"))
 		}
+	}
+}
+
+func TestOnlyEscapeInterruptsACopy(t *testing.T) {
+	w := newWorld(t, 80, 16)
+	w.scr.Script().
+		Key(kDown, tty.Char(' '), tty.Char(' '), tty.Char(' ')).
+		Key(tty.F(5), kEnter).
+		AfterPolls(2, tty.Char('x')).
+		AfterPolls(1, kEnter).
+		AfterPolls(1, tty.F(8)).
+		Snap("after").
+		Key(kQuit)
+	w.start()
+	if w.file("right/a.txt") != "alpha" || w.file("right/b.txt") != "hello world" || w.file("right/docs/guide.txt") != "g" {
+		t.Errorf("keys pressed during the copy kept it from finishing")
+	}
+	if strings.Contains(w.snap("after"), "╭ Stop") || strings.Contains(w.snap("after"), "╭ Delete") {
+		t.Errorf("a key pressed during the copy opened a dialog:\n%s", w.snap("after"))
 	}
 }
 

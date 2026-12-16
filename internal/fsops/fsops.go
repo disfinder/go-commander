@@ -1,0 +1,717 @@
+// Part of go-commander.
+
+// Package fsops copies, moves and deletes files and directory trees.
+//
+// A Job does the work and talks to its Handler about it: it says what it is
+// working on, asks what to do when a file is in the way or something fails,
+// and looks up regularly to see whether the user wants it to stop.
+//
+// How files are treated:
+//
+//   - A file is copied into a temporary file next to its destination, and
+//     that file then takes the destination's name in one step. So a copy
+//     that fails or is stopped half-way never costs the file it was going to
+//     replace, and never leaves half a file under the final name.
+//   - A copy keeps the permissions and the modification time of the
+//     original as far as the file system allows. Owners, extended
+//     attributes and hard links are not kept, and a file with holes in it
+//     (a sparse file) is written out in full.
+//   - A symbolic link is copied as a link. It is never followed.
+//   - A move is a rename where that works, and a copy followed by a delete
+//     where it does not (to another disk).
+//   - Deleting a directory deletes everything in it. A link to a directory
+//     is deleted as a link; what it points to is not touched.
+package fsops
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Op is what a job does to an item.
+type Op int
+
+// Operations.
+const (
+	Copying Op = iota
+	Moving
+	Deleting
+)
+
+// String returns the verb of an operation: "copy", "move" or "delete".
+func (op Op) String() string {
+	switch op {
+	case Copying:
+		return "copy"
+	case Moving:
+		return "move"
+	case Deleting:
+		return "delete"
+	}
+	return "?"
+}
+
+// Answer is what to do about a file that is in the way.
+type Answer int
+
+// Answers to a Conflict.
+const (
+	Overwrite    Answer = iota // replace the file
+	OverwriteAll               // replace it, and all later ones without asking
+	Skip                       // leave the file and go on
+	SkipAll                    // leave it, and all later ones without asking
+	Stop                       // end the job
+)
+
+// Recovery is what to do about a failure.
+type Recovery int
+
+// Recoveries from a failure.
+const (
+	Retry      Recovery = iota // try the same step again
+	SkipThis                   // leave this item and go on
+	SkipErrors                 // leave it, and all later failures without asking
+	StopJob                    // end the job
+)
+
+// Conflict describes a file that is in the way of a copy or a move.
+type Conflict struct {
+	Source, Dest         string
+	SourceInfo, DestInfo fs.FileInfo
+}
+
+// Handler is the other side of a job: usually the user interface.
+type Handler interface {
+	// Working says which item the job turns to. to is empty when the item
+	// has no destination.
+	Working(op Op, from, to string)
+	// Progress says how many bytes of the current file are written. total
+	// is the size the file had when the copy began.
+	Progress(done, total int64)
+	// Conflict asks what to do about a file that is in the way.
+	Conflict(c Conflict) Answer
+	// Failed reports a failure, as an *Error, and asks how to go on.
+	Failed(err error) Recovery
+	// Interrupted says whether the job should stop. It is called often.
+	Interrupted() bool
+}
+
+// Error is a failure of one step of a job.
+type Error struct {
+	Verb string // what could not be done: "copy", "move", "delete", "create directory"
+	Path string // to what
+	Err  error  // why
+}
+
+// Error returns a text such as: cannot copy "/a/b": permission denied.
+func (e *Error) Error() string {
+	return fmt.Sprintf("cannot %s \"%s\": %s", e.Verb, e.Path, Reason(e.Err))
+}
+
+// Unwrap returns the cause.
+func (e *Error) Unwrap() error { return e.Err }
+
+// Reason returns the text of an error without the operation and the path
+// that the os package puts in front of it: "permission denied" instead of
+// "open /a/b: permission denied".
+func Reason(err error) string {
+	var (
+		pathErr *fs.PathError
+		linkErr *os.LinkError
+		sysErr  *os.SyscallError
+	)
+	switch {
+	case errors.As(err, &pathErr):
+		return pathErr.Err.Error()
+	case errors.As(err, &linkErr):
+		return linkErr.Err.Error()
+	case errors.As(err, &sysErr):
+		return sysErr.Err.Error()
+	}
+	return err.Error()
+}
+
+// Errors of a job.
+var (
+	// ErrStopped is returned by a job that the user stopped.
+	ErrStopped = errors.New("stopped")
+
+	// The following are reported to the Handler, inside an *Error.
+	ErrSameFile   = errors.New("source and destination are the same file")
+	ErrIntoItself = errors.New("a directory cannot be put into itself")
+	ErrIsDir      = errors.New("a directory with that name is in the way")
+	ErrNotDir     = errors.New("a file with that name is in the way")
+	ErrSpecial    = errors.New("neither a file nor a directory nor a link")
+)
+
+// errSkipped says that an item was left out and the job goes on.
+var errSkipped = errors.New("skipped")
+
+// Job copies, moves or deletes. Its exported fields may be read when it is
+// done.
+type Job struct {
+	FS      FS      // nil means the real file system
+	Handler Handler // required
+
+	Files int      // files and links copied, moved or deleted
+	Dirs  int      // directories copied, moved or deleted
+	Bytes int64    // bytes written
+	Done  []string // the sources that were dealt with completely
+
+	overwriteAll bool // the answer to all further conflicts is yes
+	skipAll      bool // the answer to all further conflicts is no
+	skipErrors   bool // all further failures are skipped
+
+	chunk int64 // bytes written between two looks at the Handler; 0 is the default
+}
+
+// defaultChunk is how much is written before the job reports progress and
+// looks whether it should stop.
+const defaultChunk = 1 << 20
+
+// Copy copies the sources to dest. If dest is a directory, ends in a path
+// separator, or there are several sources, the sources are put into dest
+// under their own names; otherwise dest is the name of the copy. Directories
+// that are missing on the way to the destination are created.
+//
+// The result is nil when the job ran to its end, even if items were skipped,
+// and ErrStopped when the user ended it.
+func (j *Job) Copy(sources []string, dest string) error {
+	return j.transfer(Copying, sources, dest)
+}
+
+// Move moves the sources to dest, which is read as for Copy. Moving one file
+// to a name in its own directory renames it.
+func (j *Job) Move(sources []string, dest string) error {
+	return j.transfer(Moving, sources, dest)
+}
+
+// Delete deletes the paths, directories with everything in them.
+func (j *Job) Delete(paths []string) error {
+	j.init()
+	for _, path := range paths {
+		switch err := j.remove(path); {
+		case err == nil:
+			j.Done = append(j.Done, path)
+		case err != errSkipped:
+			return err
+		}
+	}
+	return nil
+}
+
+func (j *Job) init() {
+	if j.FS == nil {
+		j.FS = OS{}
+	}
+}
+
+// attempt runs a step until it succeeds or the user gives up on it. It
+// returns nil, errSkipped or ErrStopped.
+func (j *Job) attempt(verb, path string, step func() error) error {
+	for {
+		err := step()
+		if err == nil || err == ErrStopped || err == errSkipped {
+			return err
+		}
+		if j.skipErrors {
+			return errSkipped
+		}
+		switch j.Handler.Failed(&Error{Verb: verb, Path: path, Err: err}) {
+		case Retry:
+		case SkipThis:
+			return errSkipped
+		case SkipErrors:
+			j.skipErrors = true
+			return errSkipped
+		default:
+			return ErrStopped
+		}
+	}
+}
+
+// enter starts work on an item: it looks whether to stop, announces the item
+// and examines it.
+func (j *Job) enter(op Op, src, dst string) (fs.FileInfo, error) {
+	if j.Handler.Interrupted() {
+		return nil, ErrStopped
+	}
+	j.Handler.Working(op, src, dst)
+	var info fs.FileInfo
+	err := j.attempt(op.String(), src, func() (err error) {
+		info, err = j.FS.Lstat(src)
+		return err
+	})
+	return info, err
+}
+
+func (j *Job) transfer(op Op, sources []string, dest string) error {
+	j.init()
+	if len(sources) == 0 {
+		return nil
+	}
+	into := len(sources) > 1 || endsInSeparator(dest) ||
+		(j.isDir(dest) && !j.sameButForCase(sources[0], dest))
+	for _, src := range sources {
+		dst := dest
+		if into {
+			dst = filepath.Join(dest, filepath.Base(src))
+		}
+		switch err := j.top(op, src, dst); {
+		case err == nil:
+			j.Done = append(j.Done, src)
+		case err != errSkipped:
+			return err
+		}
+	}
+	return nil
+}
+
+func endsInSeparator(path string) bool {
+	return path != "" && os.IsPathSeparator(path[len(path)-1])
+}
+
+func (j *Job) isDir(path string) bool {
+	info, err := j.FS.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+// sameButForCase reports whether dst is another spelling of the name of src
+// that differs only in capitals. On a file system that does not tell
+// capitals from small letters, moving "readme" to "README" would otherwise
+// look like moving a file onto itself.
+func (j *Job) sameButForCase(src, dst string) bool {
+	src, dst = filepath.Clean(src), filepath.Clean(dst)
+	if src == dst || filepath.Dir(src) != filepath.Dir(dst) ||
+		!strings.EqualFold(filepath.Base(src), filepath.Base(dst)) {
+		return false
+	}
+	a, errA := j.FS.Lstat(src)
+	b, errB := j.FS.Lstat(dst)
+	return errA == nil && errB == nil && j.FS.SameFile(a, b)
+}
+
+// top copies or moves one of the sources the job was given.
+func (j *Job) top(op Op, src, dst string) error {
+	info, err := j.enter(op, src, dst)
+	if err != nil {
+		return err
+	}
+
+	if op == Moving && j.sameButForCase(src, dst) {
+		err := j.attempt(op.String(), src, func() error { return j.FS.Rename(src, dst) })
+		if err == nil {
+			j.count(info)
+		}
+		return err
+	}
+
+	if info.IsDir() {
+		// Before anything is created: a directory that is copied into
+		// itself would be copied without end.
+		if err := j.attempt(op.String(), src, func() error { return j.place(dst, info) }); err != nil {
+			return err
+		}
+	}
+	parent := filepath.Dir(dst)
+	if err := j.attempt("create directory", parent, func() error { return j.FS.MkdirAll(parent, 0o777) }); err != nil {
+		return err
+	}
+	return j.item(op, src, dst, info)
+}
+
+func (j *Job) count(info fs.FileInfo) {
+	if info.IsDir() {
+		j.Dirs++
+	} else {
+		j.Files++
+	}
+}
+
+// place checks that the directory described by info is not about to be put
+// onto itself or into itself.
+func (j *Job) place(dst string, info fs.FileInfo) error {
+	if existing, err := j.FS.Stat(dst); err == nil && j.FS.SameFile(existing, info) {
+		return ErrSameFile
+	}
+	// Where dst will really be: the links resolved in the part of the path
+	// that exists already. The directories above that place are the ones
+	// the copy would be inside of.
+	dir := dst
+	for {
+		if resolved, err := j.FS.EvalSymlinks(dir); err == nil {
+			dir = resolved
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	for {
+		if above, err := j.FS.Stat(dir); err == nil && j.FS.SameFile(above, info) {
+			return ErrIntoItself
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return nil
+		}
+		dir = parent
+	}
+}
+
+// item copies or moves one item, which enter has examined.
+func (j *Job) item(op Op, src, dst string, info fs.FileInfo) error {
+	switch {
+	case info.IsDir():
+		return j.dir(op, src, dst, info)
+	case op == Moving:
+		return j.moveFile(src, dst, info)
+	}
+	if err := j.clear(op, src, dst, info); err != nil {
+		return err
+	}
+	return j.attempt(op.String(), src, func() error { return j.duplicate(src, dst, info) })
+}
+
+// clear makes sure that dst may be written: either nothing is there, or the
+// user agrees to replace what is.
+func (j *Job) clear(op Op, src, dst string, info fs.FileInfo) error {
+	var existing fs.FileInfo
+	err := j.attempt(op.String(), src, func() error {
+		var err error
+		existing, err = j.FS.Lstat(dst)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			existing = nil
+			return nil
+		case err != nil:
+			return err
+		case j.FS.SameFile(info, existing):
+			return ErrSameFile
+		case existing.IsDir():
+			return ErrIsDir
+		}
+		return nil
+	})
+	if err != nil || existing == nil {
+		return err
+	}
+
+	switch {
+	case j.overwriteAll:
+		return nil
+	case j.skipAll:
+		return errSkipped
+	}
+	switch j.Handler.Conflict(Conflict{Source: src, Dest: dst, SourceInfo: info, DestInfo: existing}) {
+	case Overwrite:
+		return nil
+	case OverwriteAll:
+		j.overwriteAll = true
+		return nil
+	case Skip:
+		return errSkipped
+	case SkipAll:
+		j.skipAll = true
+		return errSkipped
+	}
+	return ErrStopped
+}
+
+// duplicate makes dst a copy of src, which is not a directory. Whatever has
+// the name dst is replaced.
+func (j *Job) duplicate(src, dst string, info fs.FileInfo) error {
+	switch {
+	case info.Mode()&fs.ModeSymlink != 0:
+		return j.writeLink(src, dst)
+	case info.Mode().IsRegular():
+		return j.writeFile(src, dst, info)
+	}
+	return ErrSpecial
+}
+
+// tempName returns a name for a file that will take its real name once it
+// is complete.
+func tempName() string { return fmt.Sprintf(".gocmd-%08x.tmp", rand.Uint32()) }
+
+func (j *Job) writeFile(src, dst string, info fs.FileInfo) (err error) {
+	in, err := j.FS.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	// The file as it is now, which need not be how it was when the job
+	// first looked: a failure may have been repaired in between.
+	if file, ok := in.(interface{ Stat() (fs.FileInfo, error) }); ok {
+		if now, err := file.Stat(); err == nil {
+			info = now
+		}
+	}
+
+	var (
+		tmp string
+		out io.WriteCloser
+	)
+	for range 16 { // until a name is found that is free
+		tmp = filepath.Join(filepath.Dir(dst), tempName())
+		if out, err = j.FS.Create(tmp, 0o600); !errors.Is(err, fs.ErrExist) {
+			break
+		}
+	}
+	if err != nil {
+		return err
+	}
+	open := true
+	defer func() {
+		if err != nil {
+			if open {
+				out.Close()
+			}
+			j.FS.Remove(tmp)
+		}
+	}()
+
+	chunk := j.chunk
+	if chunk <= 0 {
+		chunk = defaultChunk
+	}
+	var done int64
+	for {
+		if j.Handler.Interrupted() {
+			return ErrStopped
+		}
+		n, err := io.CopyN(out, in, chunk)
+		done += n
+		if n > 0 {
+			j.Handler.Progress(done, info.Size())
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+	}
+	open = false
+	if err := out.Close(); err != nil {
+		return err
+	}
+
+	// Best effort: not every file system has permissions and times.
+	j.FS.Chmod(tmp, info.Mode().Perm())
+	j.FS.Chtimes(tmp, info.ModTime())
+
+	if err := j.FS.Rename(tmp, dst); err != nil {
+		return err
+	}
+	j.Files++
+	j.Bytes += done
+	return nil
+}
+
+func (j *Job) writeLink(src, dst string) error {
+	target, err := j.FS.Readlink(src)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(filepath.Dir(dst), tempName())
+	if err := j.FS.Symlink(target, tmp); err != nil {
+		return err
+	}
+	if err := j.FS.Rename(tmp, dst); err != nil {
+		j.FS.Remove(tmp)
+		return err
+	}
+	j.Files++
+	return nil
+}
+
+// worthCopying reports whether a failed rename may be made good by copying
+// and deleting. That is how files get to another disk, and the error for
+// that case has no name that all systems share. So everything is worth a
+// try except what copying would not get past either.
+func worthCopying(err error) bool {
+	return !errors.Is(err, fs.ErrPermission) && !errors.Is(err, fs.ErrNotExist)
+}
+
+func (j *Job) moveFile(src, dst string, info fs.FileInfo) error {
+	if err := j.clear(Moving, src, dst, info); err != nil {
+		return err
+	}
+	copied := false
+	err := j.attempt("move", src, func() error {
+		err := j.FS.Rename(src, dst)
+		if err == nil || !worthCopying(err) {
+			return err
+		}
+		if err := j.duplicate(src, dst, info); err != nil {
+			return err
+		}
+		copied = true
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if !copied {
+		j.Files++
+		return nil
+	}
+	return j.attempt("delete", src, func() error { return j.FS.Remove(src) })
+}
+
+// dir copies or moves a directory.
+func (j *Job) dir(op Op, src, dst string, info fs.FileInfo) error {
+	if op == Moving {
+		if moved, err := j.renameDir(src, dst); moved || err != nil {
+			return err
+		}
+	}
+
+	// Either dst is a new directory, or the two directories are merged.
+	created := false
+	err := j.attempt("create directory", dst, func() error {
+		switch existing, err := j.FS.Stat(dst); {
+		case err == nil && existing.IsDir():
+			return nil
+		case err == nil:
+			return ErrNotDir
+		}
+		// For now the owner may write, whatever the original allows.
+		if err := j.FS.Mkdir(dst, info.Mode().Perm()|0o700); err != nil {
+			return err
+		}
+		created = true
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	var entries []fs.DirEntry
+	err = j.attempt(op.String(), src, func() (err error) {
+		entries, err = j.FS.ReadDir(src)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+
+	complete := true
+	for _, e := range entries {
+		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		child, err := j.enter(op, from, to)
+		if err == nil {
+			err = j.item(op, from, to, child)
+		}
+		switch {
+		case err == errSkipped:
+			complete = false
+		case err != nil:
+			return err
+		}
+	}
+
+	if created {
+		// Now that the files are in: the real permissions, and the date,
+		// which putting the files in has changed.
+		j.FS.Chmod(dst, info.Mode().Perm())
+		j.FS.Chtimes(dst, info.ModTime())
+	}
+	if !complete {
+		return errSkipped // something stayed behind, so the source stays too
+	}
+	if op == Moving {
+		if err := j.attempt("delete", src, func() error { return j.FS.Remove(src) }); err != nil {
+			return err
+		}
+	}
+	j.Dirs++
+	return nil
+}
+
+// renameDir moves a directory by renaming it, which only works if nothing
+// has the new name and both names are on one disk. moved is false if the
+// directory has to be moved piece by piece instead.
+func (j *Job) renameDir(src, dst string) (moved bool, err error) {
+	if _, err := j.FS.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	err = j.attempt("move", src, func() error {
+		err := j.FS.Rename(src, dst)
+		if err != nil && !worthCopying(err) {
+			return err
+		}
+		moved = err == nil
+		return nil
+	})
+	if moved {
+		j.Dirs++
+	}
+	return moved, err
+}
+
+// remove deletes a file, a link, or a directory with everything in it.
+func (j *Job) remove(path string) error {
+	if j.Handler.Interrupted() {
+		return ErrStopped
+	}
+	j.Handler.Working(Deleting, path, "")
+
+	var info fs.FileInfo
+	err := j.attempt("delete", path, func() (err error) {
+		info, err = j.FS.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // gone already
+		}
+		return err
+	})
+	if err != nil || info == nil {
+		return err
+	}
+
+	// Only a real directory is emptied. A link to a directory is not one:
+	// its details say "link".
+	if info.IsDir() {
+		var entries []fs.DirEntry
+		err := j.attempt("delete", path, func() (err error) {
+			entries, err = j.FS.ReadDir(path)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		complete := true
+		for _, e := range entries {
+			switch err := j.remove(filepath.Join(path, e.Name())); {
+			case err == errSkipped:
+				complete = false
+			case err != nil:
+				return err
+			}
+		}
+		if !complete {
+			return errSkipped
+		}
+	}
+
+	err = j.attempt("delete", path, func() error {
+		if err := j.FS.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	})
+	if err == nil {
+		j.count(info)
+	}
+	return err
+}

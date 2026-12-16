@@ -11,5 +11,5 @@ import (
 )
 
 func main() {
-	os.Exit(app.Main(os.Args, os.Stdout, os.Stderr, tty.Open))
+	os.Exit(app.Main(os.Args, app.System{Stdout: os.Stdout, Stderr: os.Stderr, Open: tty.Open}))
 }

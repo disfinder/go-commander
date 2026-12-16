@@ -79,20 +79,23 @@ func (l columns) row(e Entry) string {
 	return l.line(mark, name, size, date)
 }
 
-// title returns the directory as it is written in the frame: with "~" for
-// the user's home directory.
-func (p *Panel) title() string {
+// Tilde returns a path in its short form: with "~" in place of the home
+// directory, if the path is the home directory or lies below it.
+func Tilde(path, home string) string {
 	sep := string(filepath.Separator)
-	switch rest, below := strings.CutPrefix(p.Dir, p.Home+sep); {
-	case p.Home == "":
-		return p.Dir
-	case p.Dir == p.Home:
+	switch rest, below := strings.CutPrefix(path, home+sep); {
+	case home == "":
+		return path
+	case path == home:
 		return "~"
 	case below:
 		return "~" + sep + rest
 	}
-	return p.Dir
+	return path
 }
+
+// title returns the directory as it is written in the frame.
+func (p *Panel) title() string { return Tilde(p.Dir, p.Home) }
 
 // scroll chooses the first row to show when there is room for rows of them:
 // the cursor must be in view, and no room may be wasted.
@@ -153,7 +156,7 @@ func (p *Panel) drawFooter(c tty.Canvas, th *theme.Theme, frame tty.Style) {
 	width, _ := c.Size()
 	used := 0
 	if n, size := p.Marked(); n > 0 {
-		marked := fmt.Sprintf("%d marked, %s", n, format.Size(size))
+		marked := fmt.Sprintf("%d marked, %s", n, format.Readable(size))
 		if marked = text.Truncate(marked, width-2); marked != "" {
 			c.Text(0, 0, " ", frame)
 			used = c.Text(1, 0, marked, th.Marked)

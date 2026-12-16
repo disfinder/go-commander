@@ -141,6 +141,7 @@ const (
 	scriptKey scriptKind = iota
 	scriptSnap
 	scriptResize
+	scriptDo
 )
 
 type scriptItem struct {
@@ -148,6 +149,7 @@ type scriptItem struct {
 	key         Key
 	name        string
 	cols, lines int
+	do          func()
 	// polls > 0 marks an item for a work loop: it is served by the polls-th
 	// non-blocking poll after it reaches the head of the script.
 	polls int
@@ -187,6 +189,14 @@ func (s *Script) Snap(name string) *Script {
 // Resize appends a change of the terminal size.
 func (s *Script) Resize(cols, lines int) *Script {
 	s.m.script = append(s.m.script, scriptItem{kind: scriptResize, cols: cols, lines: lines})
+	return s
+}
+
+// Do appends a callback: when a blocking poll reaches it, it is run. A test
+// uses it to change the world behind the program's back at a known moment,
+// for example to create a file between two key presses.
+func (s *Script) Do(f func()) *Script {
+	s.m.script = append(s.m.script, scriptItem{kind: scriptDo, do: f})
 	return s
 }
 
@@ -245,6 +255,8 @@ func (m *MemScreen) PollEvent(block bool) Event {
 			return EventKey{Key: item.key}
 		case scriptSnap:
 			m.snapshots[item.name] = m.Text()
+		case scriptDo:
+			item.do()
 		case scriptResize:
 			m.resize(item.cols, item.lines)
 			return EventResize{Cols: item.cols, Lines: item.lines}

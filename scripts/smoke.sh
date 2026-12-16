@@ -1,11 +1,13 @@
 #!/bin/sh
 # Smoke test: run the real gocmd binary in a real pseudo-terminal (tmux), press
-# keys, and check what is on the screen. Unit tests use an in-memory screen;
-# this is the check that the terminal backend works end to end.
+# keys, and check both what is on the screen and what happened to the files.
+# The unit tests use a screen that lives in memory; this is the check that the
+# terminal backend, the external programs and the file system work together.
 #
 # usage: scripts/smoke.sh            (builds ./gocmd first)
 #
-# It uses a private tmux server, so it never touches your own tmux sessions.
+# It uses a private tmux server and a temporary home directory, so it touches
+# neither your tmux sessions nor your files.
 set -u
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -18,14 +20,33 @@ fi
 
 go build -o gocmd ./cmd/gocmd || exit 1
 
+work=$(mktemp -d)
 sock="gocmd-smoke-$$"
 tm() { tmux -L "$sock" "$@"; }
-trap 'tm kill-server >/dev/null 2>&1' EXIT INT TERM
+trap 'tm kill-server >/dev/null 2>&1; rm -rf "$work"' EXIT INT TERM
+
+home="$work/home"
+mkdir -p "$home/left/docs" "$home/right"
+printf 'alpha\n' >"$home/left/a.txt"
+printf 'guide\n' >"$home/left/docs/guide.txt"
+
+# An "editor" that adds a line, and a "pager" that prints and ends at once.
+cat >"$work/editor" <<'SCRIPT'
+#!/bin/sh
+echo "edited" >>"$1"
+SCRIPT
+cat >"$work/pager" <<'SCRIPT'
+#!/bin/sh
+echo "PAGER SHOWS: $(cat "$1")"
+SCRIPT
+chmod +x "$work/editor" "$work/pager"
+
+screen() { tm capture-pane -p -t main; }
 
 fail() {
     echo "smoke: FAIL: $1" >&2
     echo "----- screen -----" >&2
-    tm capture-pane -p -t main >&2
+    screen >&2
     echo "------------------" >&2
     exit 1
 }
@@ -34,7 +55,7 @@ fail() {
 wait_for() {
     i=0
     while [ "$i" -lt 50 ]; do
-        if tm capture-pane -p -t main | grep -qF -- "$1"; then
+        if screen | grep -qF -- "$1"; then
             return 0
         fi
         i=$((i + 1))
@@ -43,25 +64,101 @@ wait_for() {
     fail "the screen never showed: $1"
 }
 
-# The pane prints the program's exit code and then stays open so it can be inspected.
-tm new-session -d -s main -x 60 -y 12 "./gocmd; echo GOCMD_EXIT=\$?; cat"
+# wait_until COMMAND...: poll until the command succeeds.
+wait_until() {
+    i=0
+    while [ "$i" -lt 50 ]; do
+        if "$@"; then
+            return 0
+        fi
+        i=$((i + 1))
+        sleep 0.1
+    done
+    fail "this never became true: $*"
+}
 
-wait_for "gocmd "
-wait_for "60x12"
-screen=$(tm capture-pane -p -t main)
-echo "$screen" | head -1 | grep -q '^╭─.*─╮$' || fail "no top border"
-echo "$screen" | sed -n '12p' | grep -q '^╰─.*─╯$' || fail "no bottom border"
+# bottom_on N: the bottom line of both panels is line N of the screen.
+bottom_on() { screen | sed -n "${1}p" | grep -q '^╰.*╯╰.*╯$'; }
 
-# The frame follows the terminal size.
-tm resize-window -t main -x 50 -y 10
-wait_for "50x10"
+press() { tm send-keys -t main "$@"; }
+type_text() { tm send-keys -t main -l "$1"; }
 
-# F10 quits, the exit code is 0, and the terminal is handed back in a usable
-# state: the marker printed by the shell after the program is visible.
-tm send-keys -t main F10
+# The pane prints the program's exit code and then stays open for inspection.
+tm new-session -d -s main -x 80 -y 24 \
+    "env HOME='$home' EDITOR='$work/editor' PAGER='$work/pager' '$root/gocmd' '$home/left' '$home/right'; echo GOCMD_EXIT=\$?; cat"
+
+echo "smoke: start screen"
+wait_for "╭ ~/left "
+wait_for "╭ ~/right "
+wait_for "F10 Quit"
+bottom_on 22 || fail "the bottom of the panels is not on line 22"
+
+echo "smoke: navigation"
+press Down
+wait_for "docs/"
+press Enter
+wait_for "╭ ~/left/docs "
+wait_for "guide.txt"
+press BSpace
+wait_for "╭ ~/left "
+press Down
+wait_for "6 bytes"
+
+echo "smoke: copy (F5)"
+press F5
+wait_for 'Copy "a.txt" to:'
+wait_for "~/right/"
+press Enter
+wait_until test -f "$home/right/a.txt"
+cmp -s "$home/left/a.txt" "$home/right/a.txt" || fail "the copy differs from the original"
+
+echo "smoke: new directory (F7) and delete (F8)"
+press F7
+wait_for "Name of the new directory:"
+type_text "made here"
+press Enter
+wait_until test -d "$home/left/made here"
+wait_for "made here/"
+press F8
+wait_for 'Delete "made here"?'
+press Enter
+wait_until test ! -e "$home/left/made here"
+
+echo "smoke: edit (F4)"
+press Home Down Down
+wait_for "6 bytes"
+press F4
+wait_for "13 bytes"
+[ "$(tail -1 "$home/left/a.txt")" = "edited" ] || fail "the editor did not get the file"
+
+echo "smoke: view (F3)"
+press F3
+wait_for "PAGER SHOWS: alpha"
+wait_for "Press Enter to go back"
+press Enter
+wait_for "╭ ~/left "
+
+echo "smoke: resize"
+tm resize-window -t main -x 60 -y 15
+wait_until bottom_on 13
+tm resize-window -t main -x 80 -y 24
+wait_until bottom_on 22
+
+echo "smoke: rename (F6)"
+press F6
+wait_for 'Move "a.txt" to:'
+type_text "b.txt"
+press Enter
+wait_until test -f "$home/left/b.txt"
+[ ! -e "$home/left/a.txt" ] || fail "the old name is still there after the rename"
+wait_for "b.txt"
+
+echo "smoke: quit with Esc 0, which stands for F10"
+press Escape
+press 0
 wait_for "GOCMD_EXIT=0"
-if tm capture-pane -p -t main | grep -q '╭'; then
-    fail "the program's screen is still visible after it exited"
+if screen | grep -q '╭'; then
+    fail "the program's screen is still visible after it ended"
 fi
 
 echo "smoke: ok"

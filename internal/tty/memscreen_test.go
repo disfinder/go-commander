@@ -215,3 +215,28 @@ func TestMemScreenCursorAndSuspend(t *testing.T) {
 		t.Errorf("Syncs = %d", m.Syncs)
 	}
 }
+
+func TestScriptDoRunsACallbackWhenTheProgramWaits(t *testing.T) {
+	m := NewMemScreen(10, 2)
+	var log []string
+	m.Script().
+		Key(Char('a')).
+		Do(func() { log = append(log, "between a and b") }).
+		Key(Char('b'))
+
+	if ev := m.PollEvent(false); ev != nil || len(log) != 0 {
+		t.Fatalf("a poll that does not wait must not reach the script: %v, %v", ev, log)
+	}
+	if ev := m.PollEvent(true); ev != (EventKey{Key: Char('a')}) || len(log) != 0 {
+		t.Fatalf("first key = %v, log = %v", ev, log)
+	}
+	if ev := m.PollEvent(true); ev != (EventKey{Key: Char('b')}) {
+		t.Fatalf("second key = %v", ev)
+	}
+	if len(log) != 1 {
+		t.Errorf("the callback ran %d times, want once, before the second key", len(log))
+	}
+	if !m.ScriptDone() {
+		t.Errorf("script not consumed")
+	}
+}

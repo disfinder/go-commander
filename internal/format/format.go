@@ -63,6 +63,15 @@ func Bytes(n int64) string {
 	return b.String() + " bytes"
 }
 
+// Readable returns a file size for a sentence: short like Size, but with the
+// word "bytes" where a bare number would not say what it counts.
+func Readable(n int64) string {
+	if n < 1000 {
+		return Bytes(n)
+	}
+	return Size(n)
+}
+
 // DateTime returns a time to the minute, in local time: "2026-03-07 09:05".
 // The zero time gives an empty string.
 func DateTime(t time.Time) string {

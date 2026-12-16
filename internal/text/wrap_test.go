@@ -21,7 +21,9 @@ func TestWrap(t *testing.T) {
 		{"exact word width", "hello world", 5, []string{"hello", "world"}},
 		{"long word is broken inside", "hello world", 3, []string{"hel", "lo", "wor", "ld"}},
 		{"several words per line", "one two three four five", 9, []string{"one two", "three", "four five"}},
-		{"runs of blanks collapse", "  one   two  ", 20, []string{"one two"}},
+		{"blanks inside a line that fits are kept", "  New:      5 bytes  ", 20, []string{"New:      5 bytes"}},
+		{"a line that fits exactly is kept", "a   b", 5, []string{"a   b"}},
+		{"a line that must be broken is set anew", "one   two   three", 9, []string{"one two", "three"}},
 		{"empty text is one empty line", "", 10, []string{""}},
 		{"blank text is one empty line", "   ", 10, []string{""}},
 		{"newlines start new lines", "one two\nthree", 20, []string{"one two", "three"}},
@@ -32,6 +34,7 @@ func TestWrap(t *testing.T) {
 		{"width zero works like one", "ab", 0, []string{"a", "b"}},
 		{"unprintable characters are replaced", "a\x01b", 10, []string{"a?b"}},
 		{"tabs are blanks", "one\ttwo", 3, []string{"one", "two"}},
+		{"a tab in a line that fits is one blank", "one\ttwo", 10, []string{"one two"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

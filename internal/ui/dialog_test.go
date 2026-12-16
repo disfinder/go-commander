@@ -123,6 +123,33 @@ func TestDialogFocusIsVisible(t *testing.T) {
 	}
 }
 
+// The letter that is marked is the one a reader would expect: the start of
+// a word if there is one, not just the first place the letter turns up.
+func TestDialogMarksTheLetterAtTheStartOfAWord(t *testing.T) {
+	d, scr := newDisplay(60, 10)
+	th := d.Theme
+	dlg := &Dialog{Title: "File exists", Buttons: []Button{
+		{Label: "Replace", Key: 'r'}, {Label: "Replace all", Key: 'a'}, {Label: "Skip all", Key: 'k'},
+	}}
+	scr.Script().Key(kEsc)
+	dlg.Run(d)
+
+	x, y := find(t, scr, "Replace all")
+	if got := scr.StyleAt(x+4, y); got != th.Dialog.Button {
+		t.Errorf("the a of Replace is marked: %+v", got)
+	}
+	if got := scr.StyleAt(x+8, y); got != th.Dialog.ButtonKey {
+		t.Errorf("the a of all is not marked: %+v", got)
+	}
+	if got := scr.StyleAt(x+9, y); got != th.Dialog.Button {
+		t.Errorf("only one letter may be marked: %+v", got)
+	}
+	x, y = find(t, scr, "Skip all")
+	if got := scr.StyleAt(x+1, y); got != th.Dialog.ButtonKey {
+		t.Errorf("a letter inside a word is marked when no word starts with it: %+v", got)
+	}
+}
+
 func TestDialogStyles(t *testing.T) {
 	for _, alert := range []bool{false, true} {
 		d, scr := newDisplay(40, 10)
@@ -177,6 +204,28 @@ func TestDialogWithInputPicture(t *testing.T) {
 	}
 	if got := scr.StyleAt(x+20, y); got != d.Theme.Dialog.Input {
 		t.Errorf("the input field has style %+v", got)
+	}
+}
+
+// A long text, such as a path, gets a wider field as far as the screen allows,
+// so that it can be read without scrolling.
+func TestDialogInputGrowsWithItsText(t *testing.T) {
+	long := "/home/user/a/rather/long/path/to/some/place/far/down/the/tree/"
+	if len(long) != 62 {
+		t.Fatalf("the test text is %d long", len(long))
+	}
+	field := func(cols int) int {
+		d, scr := newDisplay(cols, 12)
+		dlg := &Dialog{Title: "Copy", Text: []string{"To:"}, Input: NewInput(long), Buttons: []Button{{Label: "Copy"}}}
+		scr.Script().Snap("open").Key(kEsc)
+		dlg.Run(d)
+		return len([]rune(block(scr.Snapshot("open"))[0])) - 4
+	}
+	if got := field(100); got != 63 {
+		t.Errorf("on a wide screen the field is %d wide, want 63: the text and a place for the cursor", got)
+	}
+	if got := field(50); got != 46 {
+		t.Errorf("on a narrow screen the field is %d wide, want 46: what the screen allows", got)
 	}
 }
 

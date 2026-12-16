@@ -96,3 +96,20 @@ func TestDateAndTime(t *testing.T) {
 		t.Errorf("the zero time must format as an empty string")
 	}
 }
+
+func TestReadable(t *testing.T) {
+	for n, want := range map[int64]string{
+		0:       "0 bytes",
+		1:       "1 byte",
+		10:      "10 bytes",
+		999:     "999 bytes",
+		1000:    "1.0K",
+		1536:    "1.5K",
+		4800000: "4.6M",
+		-1:      "? bytes",
+	} {
+		if got := Readable(n); got != want {
+			t.Errorf("Readable(%d) = %q, want %q", n, got, want)
+		}
+	}
+}

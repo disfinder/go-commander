@@ -39,7 +39,7 @@ type Dialog struct {
 
 const (
 	onInput    = -1 // the focus is in the input field
-	inputWidth = 40 // the width a dialog with an input field asks for
+	inputWidth = 40 // the least width a dialog with an input field asks for
 	buttonGap  = 2  // blank columns between two buttons
 )
 
@@ -147,7 +147,8 @@ func (d *Dialog) layout(screenWidth int) dialogLayout {
 		}
 	}
 	if d.Input != nil {
-		l.inner = max(l.inner, inputWidth)
+		// Room for the text and for the cursor behind it.
+		l.inner = max(l.inner, inputWidth, d.Input.columns(0, len(d.Input.text))+1)
 	}
 	all := 0
 	for i, b := range d.Buttons {
@@ -219,38 +220,45 @@ func (d *Dialog) Draw(c tty.Canvas, th *theme.Theme) {
 	}
 }
 
+// keyIndex returns where in a label the letter that picks the button stands,
+// or -1 if the label does not have it. A letter that starts a word is
+// preferred, because that is where a reader looks for it.
+func keyIndex(label string, key rune) int {
+	if key == 0 {
+		return -1
+	}
+	first, startsWord := -1, true
+	for i, r := range label {
+		if unicode.ToLower(r) == unicode.ToLower(key) {
+			if startsWord {
+				return i
+			}
+			if first < 0 {
+				first = i
+			}
+		}
+		startsWord = r == ' '
+	}
+	return first
+}
+
 // drawButton draws button i at x, y and returns the column behind it.
 func (d *Dialog) drawButton(c tty.Canvas, x, y, i int, box theme.Box) int {
 	b := d.Buttons[i]
-	st, keyStyle := box.Button, box.ButtonKey
+	st := box.Button
 	if d.focus == i {
-		st, keyStyle = box.ButtonFocus, box.ButtonFocus
+		st = box.ButtonFocus
 	}
+	label := text.Clean(b.Label)
 
 	x = c.Text(x, y, "[ ", st)
-	label := text.Clean(b.Label)
-	marked := b.Key == 0
-	for len(label) > 0 {
-		r, size := utf8.DecodeRuneInString(label)
-		if !marked && unicode.ToLower(r) == unicode.ToLower(b.Key) {
-			// The letter that picks the button stands out, once.
-			x = c.Text(x, y, label[:size], keyStyle)
-			label = label[size:]
-			marked = true
-			continue
-		}
-		// Draw up to the next candidate in one piece, so that characters
-		// that belong together stay together.
-		n := size
-		for n < len(label) {
-			r, size := utf8.DecodeRuneInString(label[n:])
-			if !marked && unicode.ToLower(r) == unicode.ToLower(b.Key) {
-				break
-			}
-			n += size
-		}
-		x = c.Text(x, y, label[:n], st)
-		label = label[n:]
+	if at := keyIndex(label, b.Key); at >= 0 && d.focus != i {
+		_, size := utf8.DecodeRuneInString(label[at:])
+		x = c.Text(x, y, label[:at], st)
+		x = c.Text(x, y, label[at:at+size], box.ButtonKey)
+		x = c.Text(x, y, label[at+size:], st)
+	} else {
+		x = c.Text(x, y, label, st)
 	}
 	return c.Text(x, y, " ]", st)
 }

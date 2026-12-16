@@ -131,3 +131,34 @@ func FuzzPadExactWidth(f *testing.F) {
 		}
 	})
 }
+
+func TestTruncateLeft(t *testing.T) {
+	wide := string(rune(0x4e16))
+	tests := []struct {
+		in    string
+		width int
+		want  string
+	}{
+		{"/usr/local/share", 16, "/usr/local/share"},
+		{"/usr/local/share", 20, "/usr/local/share"},
+		{"/usr/local/share", 15, Ellipsis + "sr/local/share"},
+		{"/usr/local/share", 7, Ellipsis + "/share"},
+		{"/usr/local/share", 2, Ellipsis + "e"},
+		{"/usr/local/share", 1, Ellipsis},
+		{"/usr/local/share", 0, ""},
+		{"/usr/local/share", -3, ""},
+		{"", 5, ""},
+		{"a" + wide + wide, 4, Ellipsis + wide}, // half a wide character is not shown
+		{"a" + wide + wide, 5, "a" + wide + wide},
+		{"ab\x01cd", 4, Ellipsis + "?cd"},
+	}
+	for _, tt := range tests {
+		got := TruncateLeft(tt.in, tt.width)
+		if got != tt.want {
+			t.Errorf("TruncateLeft(%q, %d) = %q, want %q", tt.in, tt.width, got, tt.want)
+		}
+		if w := Width(got); w > max(tt.width, 0) {
+			t.Errorf("TruncateLeft(%q, %d) is %d columns wide", tt.in, tt.width, w)
+		}
+	}
+}

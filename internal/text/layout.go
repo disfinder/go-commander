@@ -130,6 +130,21 @@ func TruncateMiddle(s string, width int) string {
 	return head + Ellipsis + tail
 }
 
+// TruncateLeft returns s cut to at most width columns by removing text from
+// its start, which keeps the end of a path readable: "/usr/local/share"
+// becomes "…/share". The text is made safe to draw first (see Clean).
+func TruncateLeft(s string, width int) string {
+	s = Clean(s)
+	if width <= 0 {
+		return ""
+	}
+	if Width(s) <= width {
+		return s
+	}
+	tail, _ := takeEnd(s, width-1)
+	return Ellipsis + tail
+}
+
 // PadRight returns s as exactly width columns: cut if it is too long (see
 // Truncate), followed by blanks if it is too short.
 func PadRight(s string, width int) string {

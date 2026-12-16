@@ -1,0 +1,121 @@
+// Part of go-commander.
+
+//go:build !js && !wasm
+
+package tty
+
+import (
+	"testing"
+
+	"github.com/gdamore/tcell/v3"
+	"github.com/gdamore/tcell/v3/vt"
+)
+
+// newMockBackend returns the real tcell backend attached to tcell's terminal
+// emulator, so a test exercises escape sequences in both directions.
+func newMockBackend(t *testing.T, cols, lines int) (vt.MockTerm, *tcellScreen) {
+	t.Helper()
+	mt := vt.NewMockTerm(vt.MockOptSize{X: vt.Col(cols), Y: vt.Row(lines)})
+	s, err := tcell.NewTerminfoScreenFromTty(mt)
+	if err != nil {
+		t.Fatalf("tcell screen: %v", err)
+	}
+	if err := s.Init(); err != nil {
+		t.Fatalf("tcell init: %v", err)
+	}
+	scr := newTcellScreen(s)
+	t.Cleanup(scr.Fini)
+	return mt, scr
+}
+
+func mockCell(mt vt.MockTerm, x, y int) vt.Cell {
+	return mt.GetCell(vt.Coord{X: vt.Col(x), Y: vt.Row(y)})
+}
+
+func TestBackendDrawsThroughTcell(t *testing.T) {
+	mt, scr := newMockBackend(t, 20, 5)
+
+	if cols, lines := scr.Size(); cols != 20 || lines != 5 {
+		t.Fatalf("Size() = %d, %d", cols, lines)
+	}
+
+	scr.SetCell(0, 0, "h", Style{})
+	scr.SetCell(1, 0, "i", Style{Fg: Palette(11), Bg: Palette(4), Attrs: AttrBold})
+	scr.SetCell(3, 0, "世", Style{})
+	scr.Show()
+
+	if c := mockCell(mt, 0, 0); c.C != "h" {
+		t.Errorf("terminal cell 0,0 = %q", c.C)
+	}
+	if c := mockCell(mt, 1, 0); c.C != "i" {
+		t.Errorf("terminal cell 1,0 = %q", c.C)
+	}
+	if c := mockCell(mt, 3, 0); c.C != "世" || c.W != 2 {
+		t.Errorf("terminal cell 3,0 = %q width %d", c.C, c.W)
+	}
+
+	if s, st := scr.GetCell(1, 0); s != "i" || st.Attrs != AttrBold {
+		t.Errorf("GetCell(1,0) = %q %+v", s, st)
+	}
+	if s, _ := scr.GetCell(4, 0); s != "" {
+		t.Errorf("the right half of a wide cluster reads as empty, got %q", s)
+	}
+
+	// Writing over the right half of a wide cluster blanks its left half, on
+	// our side and on the terminal.
+	scr.SetCell(4, 0, "x", Style{})
+	scr.Show()
+	if s, _ := scr.GetCell(3, 0); s != " " {
+		t.Errorf("GetCell(3,0) after overwrite = %q", s)
+	}
+	if c := mockCell(mt, 3, 0); c.C != " " {
+		t.Errorf("terminal cell 3,0 after overwrite = %q", c.C)
+	}
+	if c := mockCell(mt, 4, 0); c.C != "x" {
+		t.Errorf("terminal cell 4,0 after overwrite = %q", c.C)
+	}
+}
+
+// nextKey waits for the next key press. tcell announces the terminal size with
+// a resize event when it starts, so resize events are skipped here.
+func nextKey(scr Screen) Event {
+	for {
+		ev := scr.PollEvent(true)
+		if _, isResize := ev.(EventResize); !isResize {
+			return ev
+		}
+	}
+}
+
+func TestBackendDeliversKeys(t *testing.T) {
+	mt, scr := newMockBackend(t, 20, 5)
+
+	// Nothing was typed: a poll that does not block must not invent a key.
+	for i := 0; i < 5; i++ {
+		if ev, isKey := scr.PollEvent(false).(EventKey); isKey {
+			t.Fatalf("nothing typed, yet got %#v", ev)
+		}
+	}
+
+	steps := []struct {
+		name string
+		tap  vt.Key
+		want Key
+	}{
+		{"letter", vt.KeyX, Char('x')},
+		{"F5", vt.KeyF5, F(5)},
+		{"F10", vt.KeyF10, F(10)},
+		{"up", vt.KeyUp, Named(KeyUp)},
+		{"page up", vt.KeyPgUp, Named(KeyPageUp)},
+		{"insert", vt.KeyInsert, Named(KeyInsert)},
+		{"tab", vt.KeyTab, Named(KeyTab)},
+		{"enter", vt.KeyEnter, Named(KeyEnter)},
+	}
+	for _, st := range steps {
+		mt.KeyTap(st.tap)
+		got := nextKey(scr)
+		if got != (EventKey{Key: st.want}) {
+			t.Fatalf("%s: got %#v, want key %v", st.name, got, st.want)
+		}
+	}
+}

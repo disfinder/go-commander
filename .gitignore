@@ -1,0 +1,8 @@
+# Build output
+/gocmd
+/gocmd.exe
+/dist/
+
+# Test and tooling leftovers
+*.test
+*.out

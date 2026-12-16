@@ -1,0 +1,261 @@
+// Part of go-commander.
+
+// The constraint below is tcell's own: it is the set of targets on which
+// tcell's terminal screen exists. Everywhere else backend_stub.go is used.
+
+//go:build (!js && !wasm) || (js && wasm)
+
+package tty
+
+import (
+	"time"
+	"unicode/utf8"
+
+	"github.com/gdamore/tcell/v3"
+)
+
+// tcellScreen is the real terminal, driven by tcell.
+type tcellScreen struct {
+	s      tcell.Screen
+	grid   cellGrid // what we have drawn; answers GetCell
+	colors int
+	esc    escPrefix
+}
+
+// Open takes over the terminal the program runs on.
+func Open() (Screen, error) {
+	s, err := tcell.NewScreen()
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Init(); err != nil {
+		return nil, err
+	}
+	return newTcellScreen(s), nil
+}
+
+// newTcellScreen wraps an initialised tcell screen.
+func newTcellScreen(s tcell.Screen) *tcellScreen {
+	cols, lines := s.Size()
+	return &tcellScreen{
+		s:      s,
+		grid:   newCellGrid(cols, lines),
+		colors: s.Colors(),
+		esc:    escPrefix{timeout: DefaultEscTimeout},
+	}
+}
+
+// Size implements Screen.
+func (t *tcellScreen) Size() (cols, lines int) { return t.s.Size() }
+
+// fitGrid makes the cell grid follow the terminal size.
+func (t *tcellScreen) fitGrid() {
+	if cols, lines := t.s.Size(); cols != t.grid.cols || lines != t.grid.lines {
+		t.grid.resize(cols, lines)
+	}
+}
+
+// SetCell implements Screen.
+func (t *tcellScreen) SetCell(x, y int, cluster string, style Style) {
+	t.fitGrid()
+	if !t.grid.set(x, y, cluster, style) {
+		return
+	}
+	t.s.Put(x, y, cluster, translateStyle(style, t.colors))
+
+	// Writing over half of a wide cluster blanks its other half in the grid;
+	// tell tcell about those cells too, so that both stay identical.
+	for _, nx := range [...]int{x - 1, x + 1, x + 2} {
+		if c := t.grid.get(nx, y); c.s == " " {
+			t.s.Put(nx, y, " ", translateStyle(c.style, t.colors))
+		}
+	}
+}
+
+// GetCell implements Screen.
+func (t *tcellScreen) GetCell(x, y int) (string, Style) {
+	t.fitGrid()
+	c := t.grid.get(x, y)
+	return c.s, c.style
+}
+
+// ShowCursor implements Screen.
+func (t *tcellScreen) ShowCursor(x, y int) { t.s.ShowCursor(x, y) }
+
+// HideCursor implements Screen.
+func (t *tcellScreen) HideCursor() { t.s.HideCursor() }
+
+// Show implements Screen.
+func (t *tcellScreen) Show() { t.s.Show() }
+
+// Sync implements Screen.
+func (t *tcellScreen) Sync() { t.s.Sync() }
+
+// Suspend implements Screen.
+func (t *tcellScreen) Suspend() error { return t.s.Suspend() }
+
+// Resume implements Screen.
+func (t *tcellScreen) Resume() error { return t.s.Resume() }
+
+// Fini implements Screen.
+func (t *tcellScreen) Fini() { t.s.Fini() }
+
+// PollEvent implements Screen. Keys pass through the Escape-prefix handling,
+// so a lone Escape is delivered only after its waiting time.
+func (t *tcellScreen) PollEvent(block bool) Event {
+	q := t.s.EventQ()
+	for {
+		now := time.Now()
+		if k, ok := t.esc.expire(now); ok {
+			return EventKey{Key: k}
+		}
+
+		var ev tcell.Event
+		var open bool
+		switch {
+		case !block:
+			select {
+			case ev, open = <-q:
+			default:
+				return nil
+			}
+		case t.esc.pending:
+			timer := time.NewTimer(t.esc.wait(now))
+			select {
+			case ev, open = <-q:
+				timer.Stop()
+			case <-timer.C:
+				continue // the Escape's time is over: deliver it
+			}
+		default:
+			ev, open = <-q
+		}
+		if !open {
+			return nil // the terminal is gone
+		}
+
+		switch ev := ev.(type) {
+		case *tcell.EventKey:
+			if !ev.Pressed() {
+				continue
+			}
+			raw := translateKey(ev.Key(), ev.Str(), ev.Modifiers())
+			if raw == (Key{}) {
+				continue
+			}
+			if k, ok := t.esc.feed(raw, time.Now()); ok {
+				return EventKey{Key: k}
+			}
+		case *tcell.EventResize:
+			cols, lines := ev.Size()
+			t.grid.resize(cols, lines)
+			return EventResize{Cols: cols, Lines: lines}
+		}
+	}
+}
+
+// tcellKeys maps tcell's named keys to ours.
+var tcellKeys = map[tcell.Key]Key{
+	tcell.KeyEnter:     Named(KeyEnter),
+	tcell.KeyTab:       Named(KeyTab),
+	tcell.KeyBacktab:   Named(KeyTab).With(Shift),
+	tcell.KeyEsc:       Named(KeyEsc),
+	tcell.KeyBackspace: Named(KeyBackspace),
+	tcell.KeyDelete:    Named(KeyDelete),
+	tcell.KeyInsert:    Named(KeyInsert),
+	tcell.KeyUp:        Named(KeyUp),
+	tcell.KeyDown:      Named(KeyDown),
+	tcell.KeyLeft:      Named(KeyLeft),
+	tcell.KeyRight:     Named(KeyRight),
+	tcell.KeyHome:      Named(KeyHome),
+	tcell.KeyEnd:       Named(KeyEnd),
+	tcell.KeyPgUp:      Named(KeyPageUp),
+	tcell.KeyPgDn:      Named(KeyPageDown),
+}
+
+// translateKey converts a tcell key event to a Key in normal form. It returns
+// the zero Key for keys we have no code for.
+func translateKey(key tcell.Key, str string, mod tcell.ModMask) Key {
+	var k Key
+	switch {
+	case key == tcell.KeyRune:
+		r, size := utf8.DecodeRuneInString(str)
+		if size == 0 || r == utf8.RuneError {
+			return Key{}
+		}
+		k = Char(r)
+	case key >= tcell.KeyCtrlA && key <= tcell.KeyCtrlZ:
+		// The older way terminals report Ctrl plus a letter.
+		k = CtrlKey('a' + rune(key-tcell.KeyCtrlA))
+	case key >= tcell.KeyF1 && key <= tcell.KeyF64:
+		if k = F(1 + int(key-tcell.KeyF1)); k == (Key{}) {
+			return Key{}
+		}
+	default:
+		var ok bool
+		if k, ok = tcellKeys[key]; !ok {
+			return Key{}
+		}
+	}
+
+	if mod&tcell.ModShift != 0 {
+		k.Mod |= Shift
+	}
+	if mod&tcell.ModCtrl != 0 {
+		k.Mod |= Ctrl
+	}
+	if mod&(tcell.ModAlt|tcell.ModMeta) != 0 {
+		k.Mod |= Alt
+	}
+	return Normalize(k)
+}
+
+// translateStyle converts a Style for a terminal with the given number of
+// colours.
+func translateStyle(st Style, colors int) tcell.Style {
+	var out tcell.Style
+	attrs := st.Attrs
+
+	fg, bg := st.Fg, st.Bg
+	if colors > 0 && colors <= 8 {
+		// Eight colours means no bright ones. A bright foreground is drawn as
+		// its base colour in bold, which such terminals show brighter; a
+		// bright background as its base colour.
+		if n, ok := fg.Index(); ok && n >= 8 && n < 16 {
+			fg = Palette(n - 8)
+			attrs |= AttrBold
+		}
+		if n, ok := bg.Index(); ok && n >= 8 && n < 16 {
+			bg = Palette(n - 8)
+		}
+	}
+
+	out = out.Foreground(translateColor(fg)).Background(translateColor(bg))
+	if attrs&AttrBold != 0 {
+		out = out.Bold(true)
+	}
+	if attrs&AttrItalic != 0 {
+		out = out.Italic(true)
+	}
+	if attrs&AttrUnderline != 0 {
+		out = out.Underline(true)
+	}
+	if attrs&AttrReverse != 0 {
+		out = out.Reverse(true)
+	}
+	if attrs&AttrBlink != 0 {
+		out = out.Blink(true)
+	}
+	return out
+}
+
+func translateColor(c Color) tcell.Color {
+	if c.IsRGB() {
+		r, g, b := c.RGB()
+		return tcell.NewRGBColor(int32(r), int32(g), int32(b))
+	}
+	if n, ok := c.Index(); ok {
+		return tcell.PaletteColor(n)
+	}
+	return tcell.ColorDefault
+}

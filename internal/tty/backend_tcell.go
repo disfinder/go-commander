@@ -20,6 +20,7 @@ type tcellScreen struct {
 	grid   cellGrid // what we have drawn; answers GetCell
 	colors int
 	esc    escPrefix
+	more   []Key // what is left of a key event that held several code points
 }
 
 // Open takes over the terminal the program runs on.
@@ -105,6 +106,11 @@ func (t *tcellScreen) Fini() { t.s.Fini() }
 func (t *tcellScreen) PollEvent(block bool) Event {
 	q := t.s.EventQ()
 	for {
+		if len(t.more) > 0 {
+			k := t.more[0]
+			t.more = t.more[1:]
+			return EventKey{Key: k}
+		}
 		now := time.Now()
 		if k, ok := t.esc.expire(now); ok {
 			return EventKey{Key: k}
@@ -142,6 +148,16 @@ func (t *tcellScreen) PollEvent(block bool) Event {
 			raw := translateKey(ev.Key(), ev.Str(), ev.Modifiers())
 			if raw == (Key{}) {
 				continue
+			}
+			// A character of several code points (a letter with an accent
+			// that combines with it, say) can come as one event. A Key holds
+			// one code point, so the others follow as keys of their own.
+			if _, typed := raw.Rune(); typed && ev.Key() == tcell.KeyRune {
+				for i, r := range ev.Str() {
+					if i > 0 {
+						t.more = append(t.more, Char(r))
+					}
+				}
 			}
 			if k, ok := t.esc.feed(raw, time.Now()); ok {
 				return EventKey{Key: k}

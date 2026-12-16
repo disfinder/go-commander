@@ -146,3 +146,57 @@ func TestBackendEscapeSequencesTypedFast(t *testing.T) {
 		}
 	}
 }
+
+// A character that is made of several code points (a letter and an accent
+// that combines with it, an emoji with a modifier) must arrive whole, however
+// the terminal library groups what it reads.
+func TestBackendDeliversEveryCodePointOfACharacter(t *testing.T) {
+	for _, typed := range []string{
+		"e" + string(rune(0x301)),                         // e, combining acute accent
+		string(rune(0x1F44D)) + string(rune(0x1F3FD)),     // thumbs up, skin tone
+		string(rune(0x4e16)) + string(rune(0x754c)) + "a", // two wide characters and a letter
+	} {
+		mt, scr := newMockBackend(t, 20, 5)
+		mt.SendRaw([]byte(typed))
+		var got []rune
+		for range []rune(typed) {
+			ev, ok := nextKey(scr).(EventKey)
+			if !ok {
+				t.Fatalf("typed %q: no key event", typed)
+			}
+			r, isChar := ev.Key.Rune()
+			if !isChar {
+				t.Fatalf("typed %q: got the key %v, which types nothing", typed, ev.Key)
+			}
+			got = append(got, r)
+		}
+		if string(got) != typed {
+			t.Errorf("typed %q, received %q", typed, string(got))
+		}
+	}
+}
+
+// The terminal library may also hand over a character of several code points
+// as one key event (it says so for "composed sequences"). Nothing of it may
+// be dropped.
+func TestBackendSplitsAComposedKeyEvent(t *testing.T) {
+	_, scr := newMockBackend(t, 20, 5)
+	composed := "e" + string(rune(0x301))
+	scr.s.EventQ() <- tcell.NewEventKey(tcell.KeyRune, composed, tcell.ModNone)
+	scr.s.EventQ() <- tcell.NewEventKey(tcell.KeyRune, "x", tcell.ModNone)
+
+	want := []Key{Char('e'), Char(0x301), Char('x')}
+	for i, w := range want {
+		if got := nextKey(scr); got != (EventKey{Key: w}) {
+			t.Fatalf("key %d: got %#v, want %v", i, got, w)
+		}
+	}
+	// A poll that does not wait hands out what is left of such an event too.
+	scr.s.EventQ() <- tcell.NewEventKey(tcell.KeyRune, composed, tcell.ModNone)
+	if got := nextKey(scr); got != (EventKey{Key: Char('e')}) {
+		t.Fatalf("got %#v", got)
+	}
+	if got := scr.PollEvent(false); got != (EventKey{Key: Char(0x301)}) {
+		t.Fatalf("the rest of the character: got %#v", got)
+	}
+}

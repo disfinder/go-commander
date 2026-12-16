@@ -262,6 +262,17 @@ func contains(t *testing.T, screen string, wants ...string) {
 	}
 }
 
+// containsFold is contains without regard to capitals. It is for texts that
+// come from the operating system, which each system spells its own way.
+func containsFold(t *testing.T, screen string, wants ...string) {
+	t.Helper()
+	for _, want := range wants {
+		if !strings.Contains(strings.ToLower(screen), strings.ToLower(want)) {
+			t.Errorf("the screen lacks %q:\n%s", want, screen)
+		}
+	}
+}
+
 func unixPictures(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -659,7 +670,8 @@ func TestMakeDirectory(t *testing.T) {
 	// The cursor goes to the new directory, or to the top of what was made.
 	contains(t, status(w.snap("made")), "  new/")
 	contains(t, status(w.snap("nested")), "  deep/")
-	contains(t, w.snap("failed"), "╭ Cannot create the directory ╮", "│ ~/left/a.txt ", "│ not a directory ")
+	contains(t, w.snap("failed"), "╭ Cannot create the directory ╮", "│ ~/left/a.txt ")
+	containsFold(t, w.snap("failed"), "│ not a directory ")
 	if w.file("left/a.txt") != "alpha" {
 		t.Errorf("the file that was in the way was harmed")
 	}
@@ -1027,8 +1039,9 @@ func TestFailureWhileCopying(t *testing.T) {
 		Key(kQuit)
 	w.start()
 
-	contains(t, w.snap("failed"), "╭ Cannot copy ─", "│ ~/left/a.txt ", "│ permission denied ",
+	contains(t, w.snap("failed"), "╭ Cannot copy ─", "│ ~/left/a.txt ",
 		"[ Retry ]  [ Skip ]  [ Skip all ]  [ Stop ]")
+	containsFold(t, w.snap("failed"), "│ permission denied ")
 	if w.exists("right/a.txt") || w.file("right/b.txt") != "hello world" {
 		t.Errorf("the file that failed must be left out and the next one copied")
 	}
@@ -1049,7 +1062,8 @@ func TestDirectoryThatCannotBeOpened(t *testing.T) {
 	w.scr.Script().Key(kDown, kEnter).Snap("failed").Key(kEnter).Snap("after").Key(kQuit)
 	w.start()
 
-	contains(t, w.snap("failed"), "╭ Cannot open the directory ╮", "│ ~/left/docs ", "│ permission denied ", "[ OK ]")
+	contains(t, w.snap("failed"), "╭ Cannot open the directory ╮", "│ ~/left/docs ", "[ OK ]")
+	containsFold(t, w.snap("failed"), "│ permission denied ")
 	contains(t, line(w.snap("after"), 0), "╭ ~/left ─")
 }
 
@@ -1297,7 +1311,8 @@ func TestSkinOptionErrors(t *testing.T) {
 			t.Errorf("%s: exit code %d, want 1", tt.name, code)
 		}
 		for _, want := range tt.want {
-			if !strings.Contains(w.stderr.String(), want) {
+			// The reason is in the words of the operating system.
+			if !strings.Contains(strings.ToLower(w.stderr.String()), strings.ToLower(want)) {
 				t.Errorf("%s: stderr %q lacks %q", tt.name, w.stderr.String(), want)
 			}
 		}

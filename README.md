@@ -56,6 +56,8 @@ Go supports, with no C code.
 | Alt-. | show or hide hidden files |
 
 On a keyboard without function keys, press Esc and then a digit: Esc 5 is F5, Esc 0 is F10.
+Because Esc may be the start of such a pair, Esc on its own takes effect after half a
+second. Press it twice to have it at once.
 
 In a dialog, Tab and the arrow keys move between the buttons, Enter presses the one that
 is highlighted, and the underlined letter of a button presses it directly. Esc closes the
@@ -114,11 +116,25 @@ Go 1.26 or newer is needed. `gocmd --help` lists the keys.
 android/amd64, android/arm, ios/amd64, ios/arm64) cannot be linked without the Android NDK
 or Xcode, so for those only the library packages are compiled.
 
+`.github/workflows/checks.yml` runs the same checks on Linux, macOS and Windows once the
+repository is on GitHub. It has not run yet.
+
+### What has run where
+
+| System | What was run |
+|---|---|
+| macOS (arm64) | all tests, the smoke test, and the program by hand |
+| Linux (arm64, in a container) | all tests and the smoke test |
+| js/wasm (under Node.js) | all tests; the program itself needs a terminal, which a browser tab is not |
+| Windows, the BSDs, Plan 9, the other 40 targets | nothing: they compile, and that is all that is known |
+
 ## What is not there
 
-- Only macOS has been used to run the program. Every other target is known to compile, not
-  to work. Windows in particular has had no testing at all, and there is no way yet to
-  change to another drive from inside the program.
+- The program has run on macOS and Linux only (see the table above). Windows has had no
+  testing at all, and there is no way yet to change to another drive from inside the
+  program.
+- Text that is pasted into a dialog is typed in key by key; a line break in it presses
+  Enter.
 - No menus, no command line, no mouse, no built-in viewer or editor, no archives, no
   network file systems.
 - No configuration file. Colours and keys can be changed only with the two options above.

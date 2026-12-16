@@ -56,6 +56,7 @@ const (
 	AttrUnderline
 	AttrReverse
 	AttrBlink
+	AttrDim // fainter than normal; terminals without it show normal text
 )
 
 // Style is how a cell is drawn: foreground colour, background colour and

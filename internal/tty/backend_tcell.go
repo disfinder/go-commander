@@ -246,6 +246,9 @@ func translateStyle(st Style, colors int) tcell.Style {
 	if attrs&AttrBlink != 0 {
 		out = out.Blink(true)
 	}
+	if attrs&AttrDim != 0 {
+		out = out.Dim(true)
+	}
 	return out
 }
 

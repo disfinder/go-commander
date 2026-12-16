@@ -109,6 +109,14 @@ func TestTranslateStyle(t *testing.T) {
 		t.Errorf("attributes are wrong")
 	}
 
+	st = translateStyle(Style{Attrs: AttrDim | AttrReverse}, 256)
+	if !st.HasDim() || !st.HasReverse() || st.HasBold() {
+		t.Errorf("dim: dim=%v reverse=%v bold=%v", st.HasDim(), st.HasReverse(), st.HasBold())
+	}
+	if translateStyle(Style{Attrs: AttrBold}, 256).HasDim() {
+		t.Errorf("bold must not turn on dim")
+	}
+
 	// A terminal with eight colours has no bright ones. A bright foreground is
 	// then drawn as its base colour in bold, which such terminals show
 	// brighter, and a bright background as its base colour.

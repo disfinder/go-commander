@@ -5,7 +5,9 @@
 package tty
 
 import (
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/gdamore/tcell/v3"
 	"github.com/gdamore/tcell/v3/vt"
@@ -198,5 +200,23 @@ func TestBackendSplitsAComposedKeyEvent(t *testing.T) {
 	}
 	if got := scr.PollEvent(false); got != (EventKey{Key: Char(0x301)}) {
 		t.Fatalf("the rest of the character: got %#v", got)
+	}
+}
+
+// When the terminal goes away, the terminal library says so with an error
+// event. A program that waits for a key must then be told, or it waits for
+// ever.
+func TestBackendReportsALostTerminal(t *testing.T) {
+	_, scr := newMockBackend(t, 20, 5)
+	scr.s.EventQ() <- tcell.NewEventError(errors.New("input/output error"))
+	done := make(chan Event, 1)
+	go func() { done <- nextKey(scr) }()
+	select {
+	case ev := <-done:
+		if ev != nil {
+			t.Errorf("got %#v, want nil: the terminal is gone", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("the program still waits for a key from a terminal that is gone")
 	}
 }

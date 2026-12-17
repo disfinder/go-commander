@@ -30,10 +30,17 @@ mkdir -p "$home/left/docs" "$home/right"
 printf 'alpha\n' >"$home/left/a.txt"
 printf 'guide\n' >"$home/left/docs/guide.txt"
 
-# An "editor" that adds a line, and a "pager" that prints and ends at once.
+# An "editor" that takes one key from the terminal, the way a real editor
+# does (a key at a time, without waiting for Enter), and adds it to the file.
+# And a "pager" that prints and ends at once.
 cat >"$work/editor" <<'SCRIPT'
 #!/bin/sh
-echo "edited" >>"$1"
+printf 'EDITOR WAITS FOR A KEY'
+saved=$(stty -g)
+stty raw -echo
+key=$(dd bs=1 count=1 2>/dev/null)
+stty "$saved"
+echo "$key" >>"$1"
 SCRIPT
 cat >"$work/pager" <<'SCRIPT'
 #!/bin/sh
@@ -130,12 +137,25 @@ wait_for "[ Delete ]"
 press Escape Escape
 wait_until sh -c '! tmux -L "$0" capture-pane -p -t main | grep -qF "[ Delete ]"' "$sock"
 
-echo "smoke: edit (F4)"
+# The editor takes its keys from the terminal. The first key typed for it must
+# reach it: a read of gocmd's own that was left waiting on the terminal would
+# take it instead, and the editor would go on waiting. That is a race, so it
+# is tried several times.
+echo "smoke: edit (F4), a key typed into the editor"
 press Home Down Down
 wait_for "6 bytes"
-press F4
-wait_for "13 bytes"
-[ "$(tail -1 "$home/left/a.txt")" = "edited" ] || fail "the editor did not get the file"
+round=1
+for key in a b c d e f g h; do
+    press F4
+    wait_for "EDITOR WAITS FOR A KEY"
+    press "$key"
+    wait_until sh -c '[ "$(wc -l <"$0" | tr -d " ")" = "$1" ]' "$home/left/a.txt" "$((round + 1))"
+    [ "$(tail -1 "$home/left/a.txt")" = "$key" ] ||
+        fail "the editor was typed '$key' and got '$(tail -1 "$home/left/a.txt")'"
+    wait_for "╭ ~/left "
+    round=$((round + 1))
+done
+wait_for "22 bytes"
 
 echo "smoke: view (F3)"
 press F3

@@ -25,7 +25,7 @@ type tcellScreen struct {
 
 // Open takes over the terminal the program runs on.
 func Open() (Screen, error) {
-	s, err := tcell.NewScreen()
+	s, err := openTcell()
 	if err != nil {
 		return nil, err
 	}
@@ -166,6 +166,10 @@ func (t *tcellScreen) PollEvent(block bool) Event {
 			cols, lines := ev.Size()
 			t.grid.resize(cols, lines)
 			return EventResize{Cols: cols, Lines: lines}
+		case *tcell.EventError:
+			// Reading from the terminal failed: it is gone. No key will
+			// ever come, and the queue is not closed to say so.
+			return nil
 		}
 	}
 }

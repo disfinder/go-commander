@@ -865,6 +865,12 @@ func TestRunProgramThroughTheShell(t *testing.T) {
 	}
 
 	// A command the shell cannot find is an error, not a program that ran.
+	// (The shell's own complaint goes nowhere, to keep the test output clean.)
+	stderr := os.Stderr
+	if null, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0); err == nil {
+		os.Stderr = null
+		defer func() { os.Stderr = stderr; null.Close() }()
+	}
 	err := runProgram(viaShell("no-such-program-for-gocmd", file))
 	if err == nil || !strings.Contains(err.Error(), "127") {
 		t.Errorf("a command that does not exist: error %v", err)

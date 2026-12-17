@@ -72,14 +72,38 @@ dialog without doing anything.
   program is killed in the middle of a copy, that temporary file is left behind.
 - Nothing is replaced without asking. When a file with the same name is in the way you
   choose: replace it, skip it, do the same for all, or stop.
+- What a copy or move has itself just put in place is never replaced, whatever you
+  answered. If two of the files you selected come to the same name in the destination
+  (on a disk that takes `Makefile` and `makefile` for one name, say), the second is
+  reported and stays where it was.
 - A copy keeps the permissions and the modification time of the original. It does not
   keep owners, extended attributes or hard links.
-- A symbolic link is copied as a link, and deleting a link deletes only the link.
+- A symbolic link is copied as a link, and deleting a link deletes only the link. Links
+  are never followed: not in what is copied, and not in the destination, where a link
+  that has the name of a directory being copied is in the way, as a file would be. A link
+  is never put in the place of the file it points to.
 - A move is a rename where that is possible, and a copy followed by a delete where it is
-  not (to another disk).
+  not (to another disk). As with `mv`, nothing is forced onto the disk before the original
+  is deleted.
+- Delete asks first, and says so when a directory goes with everything in it. The panels
+  show the directory as it was last read (Ctrl-R reads it again). If what you are about
+  to delete has changed on the disk since, nothing is deleted: the list is read again and
+  you are asked to look again.
 - In the destination you type, a name on its own is a name in the directory you are in
   (so F6 and a new name renames), `~` is your home directory, and a path that ends in a
   separator is a directory, which is created if it is missing.
+
+### Viewer and editor
+
+F3 runs `$PAGER` on the file and F4 runs `$VISUAL`, or else `$EDITOR`. As for `git` and
+`man`, what these variables hold is given to the shell, so it can carry options, and a
+program whose path has a blank in it can be quoted:
+
+    EDITOR='"/Applications/Sublime Text.app/Contents/SharedSupport/bin/subl" -w'
+
+Without them F3 runs `less` (or `more`) and F4 runs `vi`. A viewer that only prints the
+file and ends would have its output wiped off at once, so after one that ends within a
+quarter of a second you are asked to press Enter.
 
 ### Skins and keymaps of Midnight Commander
 
@@ -129,16 +153,41 @@ repository is on GitHub. It has not run yet.
 | js/wasm (under Node.js) | all tests; the program itself needs a terminal, which a browser tab is not |
 | Windows, the BSDs, Plan 9, the other 40 targets | nothing: they compile, and that is all that is known |
 
+On macOS `gocmd` reads the keyboard through a terminal device of its own, because the one
+in the terminal library can lose the first key typed into a viewer or editor there. The
+other systems use the library's device.
+
 ## What is not there
 
-- The program has run on macOS and Linux only (see the table above). Windows has had no
-  testing at all, and there is no way yet to change to another drive from inside the
-  program.
+- The program has run on macOS and Linux only (see the table above).
 - Text that is pasted into a dialog is typed in key by key; a line break in it presses
   Enter.
 - No menus, no command line, no mouse, no built-in viewer or editor, no archives, no
   network file systems.
 - No configuration file. Colours and keys can be changed only with the two options above.
+
+### Windows
+
+Windows has had no testing at all. The code for it compiles, and what follows was written
+from documentation, not from trying it:
+
+- There is no way yet to change to another drive from inside the program; start it with
+  the directories you want.
+- In a path you type, `\name` starts at the top of the drive the panel is on. `D:name`
+  (a drive letter without a full path) is refused.
+- Files whose names end in a dot or a blank are refused for copy, move and delete, because
+  Windows would act on the file that has the name without that ending.
+- Known gaps: a junction is listed as a special file and cannot be entered or copied; a
+  relative link to a directory that is copied before its target may come out as a link to
+  a file; replacing a read-only file fails after you have agreed to it.
+
+### If you test it yourself
+
+The tests in this repository press fixed keys in directories made for the test. If you
+drive `gocmd` with random keys, confine it first: it is a file manager, it can walk to any
+directory, and it deletes what it is pointed at once Enter confirms. A run like that, by a
+reviewing tool during development, began to delete the temporary directory of the machine
+it ran on.
 
 ## Where the code comes from
 

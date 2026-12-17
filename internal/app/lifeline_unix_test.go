@@ -19,12 +19,15 @@ import (
 type waiting struct {
 	*tty.MemScreen
 	release chan struct{}
+	sitting chan struct{} // closed when the program first waits for a key
+	once    sync.Once
 	mu      sync.Mutex
 	finis   int
 }
 
 func (w *waiting) PollEvent(block bool) tty.Event {
 	if block {
+		w.once.Do(func() { close(w.sitting) })
 		<-w.release
 	}
 	return nil
@@ -61,7 +64,7 @@ func (e *exits) within(t *testing.T, limit time.Duration) (code int, ok bool) {
 func TestSignalGivesTheTerminalBack(t *testing.T) {
 	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP, syscall.SIGINT, syscall.SIGQUIT} {
 		w := newWorld(t, 80, 12)
-		scr := &waiting{MemScreen: w.scr, release: make(chan struct{})}
+		scr := &waiting{MemScreen: w.scr, release: make(chan struct{}), sitting: make(chan struct{})}
 		ended := &exits{codes: make(chan int, 1)}
 		sys := w.system()
 		sys.Open = func() (tty.Screen, error) { return scr, nil }
@@ -69,9 +72,10 @@ func TestSignalGivesTheTerminalBack(t *testing.T) {
 
 		done := make(chan int, 1)
 		go func() { done <- Main([]string{Name, w.left, w.right}, sys) }()
-		// Wait until the program sits at its screen.
-		for i := 0; w.scr.Shows == 0 && i < 200; i++ {
-			time.Sleep(5 * time.Millisecond)
+		select {
+		case <-scr.sitting:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%v: the program never came to wait at its screen", sig)
 		}
 
 		if err := syscall.Kill(os.Getpid(), sig); err != nil {

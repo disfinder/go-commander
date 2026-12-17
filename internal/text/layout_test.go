@@ -162,3 +162,64 @@ func TestTruncateLeft(t *testing.T) {
 		}
 	}
 }
+
+// eastAsian switches to the widths that terminals set up for Chinese,
+// Japanese or Korean use, for the length of a test. There the characters of
+// "ambiguous" width are two columns wide, and those include the ellipsis and
+// the characters that frames are drawn with.
+func eastAsian(t *testing.T) {
+	t.Helper()
+	before := EastAsianWidth()
+	UseEastAsianWidth(true)
+	t.Cleanup(func() { UseEastAsianWidth(before) })
+}
+
+func TestEastAsianWidthSwitch(t *testing.T) {
+	if EastAsianWidth() {
+		t.Skip("the test run itself uses East Asian widths")
+	}
+	if Width(Ellipsis) != 1 || Width("─") != 1 {
+		t.Fatalf("by default the ellipsis and a line character are one column wide")
+	}
+	eastAsian(t)
+	if Width(Ellipsis) != 2 || Width("─") != 2 || Width("a") != 1 {
+		t.Errorf("with East Asian widths: ellipsis %d, line %d, letter %d; want 2, 2, 1", Width(Ellipsis), Width("─"), Width("a"))
+	}
+}
+
+// Text that is cut must fit, whatever the width of the mark that says so.
+func TestCuttingFitsWithAWideEllipsis(t *testing.T) {
+	eastAsian(t)
+	texts := []string{"", "a", "abcdefghij", "verylongname.txt", "/usr/local/share/doc", "世界世界世界", "a世b界c", "x.tar.gz"}
+	for _, s := range texts {
+		for width := -1; width <= 12; width++ {
+			for name, cut := range map[string]func(string, int) string{
+				"Truncate": Truncate, "TruncateMiddle": TruncateMiddle, "TruncateLeft": TruncateLeft,
+			} {
+				got := cut(s, width)
+				if w := Width(got); w > max(width, 0) {
+					t.Errorf("%s(%q, %d) = %q, which is %d columns wide", name, s, width, got, w)
+				}
+				if Width(s) <= width && got != s {
+					t.Errorf("%s(%q, %d) = %q: text that fits must stay as it is", name, s, width, got)
+				}
+			}
+			for name, pad := range map[string]func(string, int) string{"PadRight": PadRight, "PadLeft": PadLeft, "Center": Center} {
+				if got := pad(s, width); Width(got) != max(width, 0) {
+					t.Errorf("%s(%q, %d) = %q, which is %d columns wide", name, s, width, got, Width(got))
+				}
+			}
+		}
+	}
+	// Where there is room for it, the mark is still there.
+	if got := Truncate("abcdefghij", 6); got != "abcd"+Ellipsis {
+		t.Errorf("Truncate = %q", got)
+	}
+	if got := TruncateLeft("abcdefghij", 6); got != Ellipsis+"ghij" {
+		t.Errorf("TruncateLeft = %q", got)
+	}
+	// Where there is not, the text is cut without one.
+	if got := Truncate("abcdefghij", 1); got != "a" {
+		t.Errorf("Truncate to one column = %q, want the first letter", got)
+	}
+}

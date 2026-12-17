@@ -57,3 +57,14 @@ func NextCluster(s string) (cluster string, width int, rest string) {
 func Width(s string) int {
 	return widthOptions.String(s)
 }
+
+// EastAsianWidth reports whether widths are measured the way terminals set
+// up for Chinese, Japanese or Korean do: with the characters of "ambiguous"
+// width two columns wide. Those include the ellipsis and the characters that
+// frames are drawn with.
+func EastAsianWidth() bool { return widthOptions.EastAsianWidth }
+
+// UseEastAsianWidth switches that way of measuring on or off. The program
+// follows the environment (see widthOptions) and has no need to call this;
+// it is here so that tests can try both ways.
+func UseEastAsianWidth(on bool) { widthOptions = displaywidth.Options{EastAsianWidth: on} }

@@ -5,6 +5,7 @@ package theme
 import (
 	"testing"
 
+	"github.com/disfinder/go-commander/internal/text"
 	"github.com/disfinder/go-commander/internal/tty"
 )
 
@@ -111,5 +112,40 @@ func TestDefaultThemeDistinctions(t *testing.T) {
 	}
 	if th.GaugeDone == 0 || th.GaugeRest == 0 || th.GaugeDone == th.GaugeRest {
 		t.Errorf("the gauge characters are missing or equal")
+	}
+}
+
+// On a terminal set up for East Asian text, the characters that frames are
+// usually drawn with are two columns wide. A frame drawn with them would
+// overwrite itself, so plain characters take their place.
+func TestFramesWhereLineCharactersAreWide(t *testing.T) {
+	before := text.EastAsianWidth()
+	text.UseEastAsianWidth(true)
+	t.Cleanup(func() { text.UseEastAsianWidth(before) })
+
+	check := func(name string, th *Theme) {
+		t.Helper()
+		if th.Border != tty.BorderASCII || th.DialogBorder != tty.BorderASCII {
+			t.Errorf("%s: borders %q and %q, want the plain ones", name, string(th.Border.TopLeft), string(th.DialogBorder.TopLeft))
+		}
+		if text.Width(string(th.GaugeDone)) != 1 || text.Width(string(th.GaugeRest)) != 1 || th.GaugeDone == th.GaugeRest {
+			t.Errorf("%s: gauge characters %q and %q", name, th.GaugeDone, th.GaugeRest)
+		}
+	}
+	check("the built-in theme", Default())
+	skin, err := FromSkin([]byte("[Lines]\nhoriz = ─\nvert = │\nlefttop = ┌\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("a skin with line characters", skin)
+
+	// A skin whose lines are plain keeps them.
+	plain, err := FromSkin([]byte("[Lines]\nhoriz = =\nvert = !\nlefttop = 1\nrighttop = 2\nleftbottom = 3\nrightbottom = 4\n" +
+		"leftmiddle = 5\nrightmiddle = 6\ntopmiddle = 7\nbottommiddle = 8\ncross = 9\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.Border.Horizontal != '=' || plain.Border.Cross != '9' {
+		t.Errorf("a skin with plain line characters lost them: %+v", plain.Border)
 	}
 }

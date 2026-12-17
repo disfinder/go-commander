@@ -121,7 +121,7 @@ func FromSkin(data []byte) (*Theme, error) {
 	if s.err != nil {
 		return nil, s.err
 	}
-	return th, nil
+	return th.fit(), nil
 }
 
 // skin reads values from a skin file and remembers the first thing that was

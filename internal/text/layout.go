@@ -11,6 +11,16 @@ import (
 // Ellipsis marks the place where text was cut.
 const Ellipsis = "…"
 
+// mark returns the ellipsis and its width, or "" and 0 if there is no room
+// for it in width columns. The ellipsis is one column wide on most
+// terminals and two on those set up for East Asian text.
+func mark(width int) (dots string, w int) {
+	if w := Width(Ellipsis); w <= width {
+		return Ellipsis, w
+	}
+	return "", 0
+}
+
 // Clean returns s in a form that is safe to draw: every character that a
 // terminal would not show as itself is replaced. Control characters and
 // invisible formatting characters (such as the ones that reverse the writing
@@ -98,8 +108,9 @@ func Truncate(s string, width int) string {
 	if Width(s) <= width {
 		return s
 	}
-	head, _ := take(s, width-1)
-	return head + Ellipsis
+	dots, w := mark(width)
+	head, _ := take(s, width-w)
+	return head + dots
 }
 
 // TruncateMiddle returns s cut to at most width columns by removing text from
@@ -114,7 +125,8 @@ func TruncateMiddle(s string, width int) string {
 	if Width(s) <= width {
 		return s
 	}
-	room := width - 1 // what is left beside the ellipsis
+	dots, w := mark(width)
+	room := width - w // what is left beside the ellipsis
 
 	var tail string
 	var tailWidth int
@@ -127,7 +139,7 @@ func TruncateMiddle(s string, width int) string {
 		tail, tailWidth = takeEnd(s, room/2)
 	}
 	head, _ := take(s, room-tailWidth)
-	return head + Ellipsis + tail
+	return head + dots + tail
 }
 
 // TruncateLeft returns s cut to at most width columns by removing text from
@@ -141,8 +153,9 @@ func TruncateLeft(s string, width int) string {
 	if Width(s) <= width {
 		return s
 	}
-	tail, _ := takeEnd(s, width-1)
-	return Ellipsis + tail
+	dots, w := mark(width)
+	tail, _ := takeEnd(s, width-w)
+	return dots + tail
 }
 
 // PadRight returns s as exactly width columns: cut if it is too long (see

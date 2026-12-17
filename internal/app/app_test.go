@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/disfinder/go-commander/internal/text"
 	"github.com/disfinder/go-commander/internal/theme"
 	"github.com/disfinder/go-commander/internal/tty"
 )
@@ -1497,4 +1498,62 @@ func TestMakeDirectoryElsewhereLeavesTheCursorAlone(t *testing.T) {
 		t.Errorf("the cursor moved: status line %q", got)
 	}
 	contains(t, half(w.snap("made"), 1), "│ made/ ")
+}
+
+// On a terminal set up for East Asian text many characters are two columns
+// wide that are one elsewhere: the lines of frames, the ellipsis. The screen
+// must still add up.
+func TestScreenWhereLineCharactersAreWide(t *testing.T) {
+	before := text.EastAsianWidth()
+	text.UseEastAsianWidth(true)
+	t.Cleanup(func() { text.UseEastAsianWidth(before) })
+
+	w := newWorld(t, 80, 14)
+	w.write("left/a-rather-long-name-for-a-file-of-this-kind.tar.gz", "x")
+	w.scr.Script().
+		Key(kDown, kDown).Snap("start").
+		Key(tty.F(5)).Snap("dialog").Key(kEnter).Snap("copied").
+		Key(kQuit)
+	w.start()
+
+	start := w.snap("start")
+	contains(t, line(start, 0), "+ ~/left ---", "-++ ~/right ---")
+	// The name that does not fit is cut with the ellipsis, which is wide
+	// here, and the row still ends where the frame is.
+	contains(t, start, "|", Ellipsis)
+	for name, screen := range map[string]string{"start": start, "dialog": w.snap("dialog"), "copied": w.snap("copied")} {
+		for y, l := range strings.Split(screen, "\n") {
+			if text.Width(l) > 80 {
+				t.Errorf("%s: line %d is %d columns wide", name, y, text.Width(l))
+			}
+			if y >= 1 && y <= 10 && name != "dialog" {
+				cells := cellsOf(l)
+				if len(cells) != 80 || cells[0] != "|" || cells[39] != "|" || cells[40] != "|" || cells[79] != "|" {
+					t.Errorf("%s: line %d does not have the frames where they belong: %q", name, y, l)
+				}
+			}
+		}
+	}
+	contains(t, w.snap("dialog"), "+ Copy ---", "[ Copy ]  [ Cancel ]")
+	if w.file("right/a-rather-long-name-for-a-file-of-this-kind.tar.gz") != "x" {
+		t.Errorf("the copy did not happen")
+	}
+}
+
+// Ellipsis is the mark for text that was cut.
+const Ellipsis = text.Ellipsis
+
+// cellsOf splits a line of the screen into what each column shows; the second
+// column of a wide character shows "".
+func cellsOf(line string) []string {
+	var cells []string
+	for rest := line; rest != ""; {
+		cluster, width, r := text.NextCluster(rest)
+		rest = r
+		cells = append(cells, cluster)
+		for i := 1; i < width; i++ {
+			cells = append(cells, "")
+		}
+	}
+	return cells
 }

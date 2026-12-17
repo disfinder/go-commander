@@ -4,7 +4,10 @@
 // of text and the characters that frames are drawn with.
 package theme
 
-import "github.com/disfinder/go-commander/internal/tty"
+import (
+	"github.com/disfinder/go-commander/internal/text"
+	"github.com/disfinder/go-commander/internal/tty"
+)
 
 // Kind is what a row of a file panel stands for, as far as colour goes.
 type Kind int
@@ -132,6 +135,31 @@ func Default() *Theme {
 	t.Kinds[BrokenLink] = tty.Style{Fg: red}
 	t.Kinds[Exec] = tty.Style{Fg: green}
 	t.Kinds[Special] = tty.Style{Fg: magenta}
+	return t.fit()
+}
+
+// fit makes the theme drawable on the terminal as it is set up. Frames and
+// gauges are drawn a column at a time, so their characters must be one
+// column wide. On a terminal set up for East Asian text the usual line and
+// block characters are two wide; plain characters take their place there.
+func (t *Theme) fit() *Theme {
+	narrow := func(runes ...rune) bool {
+		for _, r := range runes {
+			if text.Width(string(r)) != 1 {
+				return false
+			}
+		}
+		return true
+	}
+	for _, b := range []*tty.Border{&t.Border, &t.DialogBorder} {
+		if !narrow(b.Horizontal, b.Vertical, b.TopLeft, b.TopRight, b.BottomLeft, b.BottomRight,
+			b.TeeLeft, b.TeeRight, b.TeeTop, b.TeeBottom, b.Cross) {
+			*b = tty.BorderASCII
+		}
+	}
+	if !narrow(t.GaugeDone, t.GaugeRest) {
+		t.GaugeDone, t.GaugeRest = '#', '-'
+	}
 	return t
 }
 

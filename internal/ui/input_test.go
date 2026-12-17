@@ -239,3 +239,94 @@ func TestInputDrawsWideAndUnprintableText(t *testing.T) {
 		drawInput(scr, in, width, true)
 	}
 }
+
+// boundaries returns the offsets between the characters of the input's text.
+func boundaries(in *Input) map[int]bool {
+	out := map[int]bool{0: true}
+	for p := 0; p < len(in.text); {
+		p = in.next(p)
+		out[p] = true
+	}
+	return out
+}
+
+// Deleting can join two characters into one: a Korean syllable is written as
+// two or three letters that draw as one character when they stand together.
+// The cursor must not end up inside it.
+func TestInputCursorStaysBetweenCharactersWhenTheyJoin(t *testing.T) {
+	lead, vowel := tty.Char(0x1100), tty.Char(0x1161) // together: one syllable
+	in := NewInput("")
+	for _, k := range []tty.Key{lead, tty.Char('x'), vowel, kLeft, kBackspace} {
+		in.HandleKey(k)
+	}
+	if want := string(rune(0x1100)) + string(rune(0x1161)); in.Text() != want {
+		t.Fatalf("text = %q, want %q", in.Text(), want)
+	}
+	if !boundaries(in)[in.cursor] {
+		t.Errorf("the cursor is at %d, inside a character (boundaries: %v)", in.cursor, boundaries(in))
+	}
+
+	// Drawing it in a field of any width must work. This used to end in a
+	// panic on a narrow terminal.
+	scr := tty.NewMemScreen(12, 1)
+	for width := 10; width >= 0; width-- {
+		drawInput(scr, in, width, true)
+	}
+	in.HandleKey(kEnd)
+	in.HandleKey(kBackspace)
+	if in.Text() != "" || in.cursor != 0 {
+		t.Errorf("after Backspace the text is %q with the cursor at %d: the syllable is one character", in.Text(), in.cursor)
+	}
+}
+
+// Whatever is typed, and however wide the field: no panic, and the cursor and
+// the first character shown stand between characters.
+func FuzzInput(f *testing.F) {
+	f.Add("abc", []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}, 5)
+	f.Add("", []byte{12, 0, 14, 4, 6, 20, 21, 22}, 3)
+	f.Add("e"+string(rune(0x301))+"\xff\x01", []byte{5, 6, 6, 4, 4, 7, 13, 12, 14}, 1)
+	alphabet := []rune{'a', ' ', '/', 0x301, 0x1100, 0x1161, 0x11A8, 0x4e16, 0x1F44D, 0x1F3FD, 0x200D, 0x1F1E6}
+	f.Fuzz(func(t *testing.T, start string, ops []byte, width int) {
+		if len(start) > 200 || len(ops) > 300 || width < -2 || width > 40 {
+			t.Skip()
+		}
+		in := NewInput(start)
+		scr := tty.NewMemScreen(42, 1)
+		for i, op := range ops {
+			switch op % 24 {
+			case 0:
+				in.HandleKey(kLeft)
+			case 1:
+				in.HandleKey(kRight)
+			case 2:
+				in.HandleKey(kHome)
+			case 3:
+				in.HandleKey(kEnd)
+			case 4:
+				in.HandleKey(kBackspace)
+			case 5:
+				in.HandleKey(kDelete)
+			case 6:
+				in.HandleKey(tty.CtrlKey('k'))
+			case 7:
+				in.HandleKey(tty.CtrlKey('u'))
+			case 8:
+				in.HandleKey(tty.CtrlKey('w'))
+			case 9, 10:
+				drawInput(scr, in, (width+i)%41, true)
+			default:
+				in.HandleKey(tty.Char(alphabet[int(op)%len(alphabet)]))
+			}
+			if in.cursor < 0 || in.cursor > len(in.text) {
+				t.Fatalf("after %d steps the cursor is at %d in a text of %d bytes", i+1, in.cursor, len(in.text))
+			}
+			if !boundaries(in)[in.cursor] {
+				t.Fatalf("after %d steps the cursor is at %d, inside a character of %q", i+1, in.cursor, in.text)
+			}
+		}
+		drawInput(scr, in, width, true)
+		if in.offset < 0 || in.offset > in.cursor || !boundaries(in)[in.offset] {
+			t.Fatalf("after drawing, the first character shown is at %d and the cursor at %d in %q", in.offset, in.cursor, in.text)
+		}
+	})
+}

@@ -109,12 +109,7 @@ func (in *Input) HandleKey(k tty.Key) bool {
 		}
 		in.text = in.text[:in.cursor] + string(r) + in.text[in.cursor:]
 		in.cursor += len(string(r))
-		// The new character may have joined the one after it.
-		for p := 0; p < in.cursor; {
-			if p = in.next(p); p > in.cursor {
-				in.cursor = p
-			}
-		}
+		in.settle()
 		in.fresh = false
 		return true
 	}
@@ -156,15 +151,37 @@ func (in *Input) HandleKey(k tty.Key) bool {
 		}
 		in.cut(from, to)
 	}
+	in.settle()
 	in.fresh = false
 	return true
+}
+
+// settle moves the cursor, and the first character shown, to places between
+// two characters, if an edit has left them inside one. That happens when
+// text is put in or taken out next to something that joins with its
+// neighbour: an accent after a letter, or the letters of a Korean syllable.
+// The cursor goes to the end of the character it is in.
+func (in *Input) settle() {
+	in.cursor = min(in.cursor, len(in.text))
+	in.offset = min(in.offset, in.cursor)
+	shown := 0
+	for p := 0; ; p = in.next(p) {
+		if p <= in.offset {
+			shown = p
+		}
+		if p >= in.cursor {
+			in.cursor = p
+			break
+		}
+	}
+	in.offset = shown
 }
 
 // scroll chooses the first character to show in a field of the given width,
 // so that the cursor is inside the field and no room is wasted.
 func (in *Input) scroll(width int) {
 	room := max(width-1, 1) // the cursor may stand behind the text
-	in.offset = min(in.offset, in.cursor)
+	in.settle()
 	for in.offset < in.cursor && in.columns(in.offset, in.cursor) > room {
 		in.offset = in.next(in.offset)
 	}

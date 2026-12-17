@@ -273,3 +273,25 @@ func TestParseKeyNumberPadCorners(t *testing.T) {
 		t.Errorf("the middle of the number pad has no counterpart and must stay unknown")
 	}
 }
+
+// Whatever name is accepted gives a key whose own name reads back as the
+// same key.
+func FuzzParseKeyRoundTrip(f *testing.F) {
+	for _, seed := range []string{"f5", "ctrl-t", "alt-shift-h", "shift-up", "space", "alt-minus", "kpplus", "a1", "Ctrl+Alt+Del", "-", "é"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, name string) {
+		k, err := ParseKey(name)
+		if err != nil {
+			return
+		}
+		if k == (Key{}) || k != Normalize(k) {
+			t.Fatalf("ParseKey(%q) = %#v, which is not a key in normal form", name, k)
+		}
+		shown := k.String()
+		back, err := ParseKey(shown)
+		if err != nil || back != k {
+			t.Fatalf("ParseKey(%q) = %#v, shown as %q, which reads back as %#v, %v", name, k, shown, back, err)
+		}
+	})
+}

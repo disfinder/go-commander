@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -260,6 +261,9 @@ func ParseKey(name string) (Key, error) {
 		return Key{}, fmt.Errorf("empty key name")
 	}
 	if r, size := utf8.DecodeRuneInString(trimmed); size == len(trimmed) && r != utf8.RuneError {
+		if unicode.IsControl(r) {
+			return Key{}, fmt.Errorf("key name %q is a control character; write it as ctrl and a letter", name)
+		}
 		return Char(r), nil
 	}
 
@@ -285,6 +289,8 @@ func ParseKey(name string) (Key, error) {
 	switch r, size := utf8.DecodeRuneInString(last); {
 	case modWords[word] != 0:
 		return Key{}, fmt.Errorf("key name %q has modifiers but no key", name)
+	case size == len(last) && r != utf8.RuneError && unicode.IsControl(r):
+		return Key{}, fmt.Errorf("key name %q holds a control character", name)
 	case size == len(last) && r != utf8.RuneError:
 		// With a modifier the case of a letter is not significant.
 		if k.Mod != 0 && isUpper(Code(r)) {

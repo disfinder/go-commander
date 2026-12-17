@@ -207,3 +207,34 @@ func TestEmptyInput(t *testing.T) {
 		t.Errorf("a nil File must read as empty")
 	}
 }
+
+// No text, however broken, may do worse than be refused, and what is accepted
+// can be read back without surprises.
+func FuzzParse(f *testing.F) {
+	f.Add("[a]\nb = c;d" + `\;e` + "\n# note\n[a]\nb = 1\n")
+	f.Add("[x]\nk = " + `\s \n \q \` + "\n")
+	f.Add("[]\n=\n[ a ]\n = \n")
+	f.Fuzz(func(t *testing.T, text string) {
+		file, err := Parse([]byte(text))
+		if err != nil {
+			if file != nil {
+				t.Fatalf("a file was returned together with the error %v", err)
+			}
+			return
+		}
+		for _, g := range file.Groups() {
+			for _, k := range file.Keys(g) {
+				if !file.Has(g, k) {
+					t.Fatalf("group %q lists the key %q but does not have it", g, k)
+				}
+				value, _ := file.String(g, k)
+				pieces, ok := file.List(g, k)
+				if !ok || (value == "" && len(pieces) != 0) {
+					t.Fatalf("[%s] %s: value %q, pieces %q, %v", g, k, value, pieces, ok)
+				}
+				file.Bool(g, k)
+				file.Int(g, k)
+			}
+		}
+	})
+}

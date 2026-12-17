@@ -220,3 +220,25 @@ func TestApplyKeymapReadsInstalledKeymaps(t *testing.T) {
 	}
 	t.Logf("%d installed keymaps read", read)
 }
+
+// No file, however broken, may do worse than be refused, and a map is never
+// left half changed.
+func FuzzApplyKeymap(f *testing.F) {
+	f.Add(testKeymap)
+	f.Add("[panel]\nUp = ;;; up ; f13 ; shift-f3\nDown =\n[filemanager]\nQuit = \\;\n")
+	f.Fuzz(func(t *testing.T, text string) {
+		m := Default()
+		before := len(m.bindings)
+		_, err := m.ApplyKeymap([]byte(text))
+		if err != nil && len(m.bindings) != before {
+			t.Fatalf("a file that was refused changed the map")
+		}
+		seen := map[tty.Key]bool{}
+		for _, b := range m.bindings {
+			if seen[b.key] || b.action <= None || b.action >= numActions || b.key != tty.Normalize(b.key) {
+				t.Fatalf("bad binding %v -> %v", b.key, b.action)
+			}
+			seen[b.key] = true
+		}
+	})
+}

@@ -318,3 +318,25 @@ func TestFromSkinReadsInstalledSkins(t *testing.T) {
 	}
 	t.Logf("%d installed skins read", len(files))
 }
+
+// No file, however broken, may do worse than be refused.
+func FuzzFromSkin(f *testing.F) {
+	f.Add(testSkin)
+	f.Add("[aliases]\na = b\nb = c\nc = a\n[core]\n_default_ = a;b;c\n")
+	f.Add("[Lines]\nhoriz = \xff\nvert = 世\n[core]\nselected = #fff;rgb555;bold+none\n")
+	f.Fuzz(func(t *testing.T, text string) {
+		th, err := FromSkin([]byte(text))
+		if err != nil {
+			return
+		}
+		for _, k := range allKinds {
+			th.RowStyle(k, true, true, true)
+		}
+		b := th.Border
+		for _, r := range []rune{b.Horizontal, b.Vertical, b.TopLeft, b.TopRight, b.BottomLeft, b.BottomRight} {
+			if r == 0 {
+				t.Fatalf("a skin left a frame without a line character: %+v", b)
+			}
+		}
+	})
+}

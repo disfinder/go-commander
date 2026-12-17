@@ -24,18 +24,38 @@ import (
 // press Enter first.
 const quickExit = 250 * time.Millisecond
 
-// commands returns the commands to try for a task, in order. A command that
+// program is a command that can be run on a file.
+type program struct {
+	name string   // as the user knows it
+	argv []string // what is run; the file is added at the end
+}
+
+// hasShell reports whether this system has the shell that the environment
+// variables for the pager and the editor are written for.
+func hasShell() bool { return runtime.GOOS != "windows" && runtime.GOOS != "plan9" }
+
+// programs returns the commands to try for a task, in order. A command that
 // one of the environment variables names is the only one tried: what the
 // user chose is not replaced by something else.
-func (m *manager) commands(defaults []string, variables ...string) [][]string {
+//
+// Such a variable holds a piece of shell, as it does for git, man and many
+// others: it may carry options, and a path with a blank in it can be quoted.
+// So it is given to the shell, with the file as its argument. Where there is
+// no such shell it is split at blanks.
+func (m *manager) programs(defaults []string, variables ...string) []program {
 	for _, variable := range variables {
-		if command := strings.Fields(m.sys.Getenv(variable)); len(command) > 0 {
-			return [][]string{command}
+		value := strings.TrimSpace(m.sys.Getenv(variable))
+		switch {
+		case value == "":
+			continue
+		case hasShell():
+			return []program{{value, []string{"sh", "-c", value + ` "$@"`, "sh"}}}
 		}
+		return []program{{value, strings.Fields(value)}}
 	}
-	var out [][]string
+	var out []program
 	for _, name := range defaults {
-		out = append(out, []string{name})
+		out = append(out, program{name, []string{name}})
 	}
 	return out
 }
@@ -58,7 +78,7 @@ func (m *manager) view() {
 		defaults = []string{"more"}
 	}
 	if path, ok := m.viewable(); ok {
-		m.hand("viewer", "PAGER", m.commands(defaults, "PAGER"), path, true)
+		m.hand("viewer", "PAGER", m.programs(defaults, "PAGER"), path, true)
 	}
 }
 
@@ -69,14 +89,14 @@ func (m *manager) edit() {
 		defaults = []string{"notepad"}
 	}
 	if path, ok := m.viewable(); ok {
-		m.hand("editor", "EDITOR", m.commands(defaults, "VISUAL", "EDITOR"), path, false)
+		m.hand("editor", "EDITOR", m.programs(defaults, "VISUAL", "EDITOR"), path, false)
 	}
 }
 
 // hand hands the terminal to a program that works on a file, and takes it
-// back when the program ends. The commands are tried in order until one can
+// back when the program ends. The programs are tried in order until one can
 // be started. kind and variable are for the message if none can.
-func (m *manager) hand(kind, variable string, commands [][]string, file string, pause bool) {
+func (m *manager) hand(kind, variable string, programs []program, file string, pause bool) {
 	scr := m.disp.Screen
 	if err := scr.Suspend(); err != nil {
 		ui.Message(m.disp, true, "Cannot run the "+kind, "The terminal could not be handed over.", err.Error())
@@ -85,11 +105,11 @@ func (m *manager) hand(kind, variable string, commands [][]string, file string, 
 
 	// Ctrl-C is for the program that has the terminal now, not for us.
 	m.life.lent.Store(true)
-	var command []string
+	var tried program
 	var err error
-	for _, command = range commands {
+	for _, tried = range programs {
 		started := m.sys.Now()
-		err = m.sys.Run(append(slices.Clone(command), file))
+		err = m.sys.Run(append(slices.Clone(tried.argv), file))
 		if err == nil && pause && m.sys.Now().Sub(started) < quickExit {
 			m.sys.WaitEnter()
 		}
@@ -110,7 +130,7 @@ func (m *manager) hand(kind, variable string, commands [][]string, file string, 
 	m.reload() // the file may have changed, or others with it
 	if err != nil {
 		ui.Message(m.disp, true, "Cannot run the "+kind,
-			strings.Join(command, " "),
+			tried.name,
 			fsops.Reason(err),
 			"",
 			"Set "+variable+" to choose another "+kind+".")
@@ -127,6 +147,12 @@ func runProgram(argv []string) error {
 	// end the file manager is seen to where signals are watched (lifeline).
 	err := cmd.Run()
 	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
+		// 126 and 127 are how a shell says that it could not run what it
+		// was given. From anything else they are ordinary exit codes.
+		viaShell := len(argv) > 1 && argv[0] == "sh" && argv[1] == "-c"
+		if code := exit.ExitCode(); viaShell && (code == 126 || code == 127) {
+			return fmt.Errorf("the shell could not run it (exit status %d)", code)
+		}
 		return nil // it ran; how it ended is its own business
 	}
 	return err

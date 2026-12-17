@@ -792,18 +792,30 @@ func TestViewWaitsWhenTheViewerEndsAtOnce(t *testing.T) {
 	}
 }
 
+// viaShell is how a command from the environment is run where there is a
+// shell: as a piece of shell, with the file as its argument.
+func viaShell(command, file string) []string {
+	if runtime.GOOS == "windows" || runtime.GOOS == "plan9" {
+		return append(strings.Fields(command), file)
+	}
+	return []string{"sh", "-c", command + ` "$@"`, "sh", file}
+}
+
 func TestViewerAndEditorFromTheEnvironment(t *testing.T) {
 	tests := []struct {
 		name string
 		env  map[string]string
 		key  tty.Key
-		want []string // the command, without the file
+		want string // the command; empty for the built-in one
 	}{
-		{"PAGER names the viewer", map[string]string{"PAGER": "most"}, tty.F(3), []string{"most"}},
-		{"PAGER may hold options", map[string]string{"PAGER": "bat  --plain -n"}, tty.F(3), []string{"bat", "--plain", "-n"}},
-		{"EDITOR names the editor", map[string]string{"EDITOR": "nano"}, tty.F(4), []string{"nano"}},
-		{"VISUAL comes before EDITOR", map[string]string{"EDITOR": "ed", "VISUAL": "emacs -nw"}, tty.F(4), []string{"emacs", "-nw"}},
-		{"a blank variable counts as not set", map[string]string{"EDITOR": "  ", "VISUAL": ""}, tty.F(4), nil},
+		{"PAGER names the viewer", map[string]string{"PAGER": "most"}, tty.F(3), "most"},
+		{"PAGER may hold options", map[string]string{"PAGER": "bat --plain -n"}, tty.F(3), "bat --plain -n"},
+		{"blanks around it do not count", map[string]string{"PAGER": "  most  "}, tty.F(3), "most"},
+		{"EDITOR names the editor", map[string]string{"EDITOR": "nano"}, tty.F(4), "nano"},
+		{"VISUAL comes before EDITOR", map[string]string{"EDITOR": "ed", "VISUAL": "emacs -nw"}, tty.F(4), "emacs -nw"},
+		{"a path with a blank in it can be quoted", map[string]string{"EDITOR": `"/Applications/Sublime Text.app/subl" -w`}, tty.F(4),
+			`"/Applications/Sublime Text.app/subl" -w`},
+		{"a blank variable counts as not set", map[string]string{"EDITOR": "  ", "VISUAL": ""}, tty.F(4), ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -811,9 +823,10 @@ func TestViewerAndEditorFromTheEnvironment(t *testing.T) {
 			w.env = tt.env
 			w.scr.Script().Key(kDown, kDown, tt.key, kQuit)
 			w.start()
-			want := append(tt.want, w.path("left/a.txt"))
-			if tt.want == nil {
-				want = []string{"vi", w.path("left/a.txt")}
+			file := w.path("left/a.txt")
+			want := viaShell(tt.want, file)
+			if tt.want == "" {
+				want = []string{"vi", file}
 				if runtime.GOOS == "windows" {
 					want[0] = "notepad"
 				}
@@ -822,6 +835,42 @@ func TestViewerAndEditorFromTheEnvironment(t *testing.T) {
 				t.Errorf("ran %q, want %q", w.ran, want)
 			}
 		})
+	}
+}
+
+// The real thing: an editor in a directory with a blank in its name, given
+// with an option, gets the option and the file as two arguments.
+func TestRunProgramThroughTheShell(t *testing.T) {
+	if runtime.GOOS == "windows" || runtime.GOOS == "plan9" || runtime.GOOS == "js" || runtime.GOOS == "wasip1" {
+		t.Skip("needs a shell")
+	}
+	dir := filepath.Join(t.TempDir(), "My Tools")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "seen")
+	script := "#!/bin/sh\nfor arg in \"$@\"; do echo \"[$arg]\" >>'" + out + "'; done\n"
+	if err := os.WriteFile(filepath.Join(dir, "ed"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(dir, "a file; with $odd `name`.txt")
+
+	if err := runProgram(viaShell(`"`+filepath.Join(dir, "ed")+`" --wait`, file)); err != nil {
+		t.Fatal(err)
+	}
+	seen, _ := os.ReadFile(out)
+	if want := "[--wait]\n[" + file + "]\n"; string(seen) != want {
+		t.Errorf("the editor saw %q, want %q", seen, want)
+	}
+
+	// A command the shell cannot find is an error, not a program that ran.
+	err := runProgram(viaShell("no-such-program-for-gocmd", file))
+	if err == nil || !strings.Contains(err.Error(), "127") {
+		t.Errorf("a command that does not exist: error %v", err)
+	}
+	// A program that ran and failed is its own business.
+	if err := runProgram(viaShell("false", file)); err != nil {
+		t.Errorf("a program that ended with an error status: %v", err)
 	}
 }
 
@@ -887,8 +936,8 @@ func TestProgramThatCannotBeRun(t *testing.T) {
 		Key(kQuit)
 	w.start()
 
-	contains(t, w.snap("viewer"), "╭ Cannot run the viewer ─", "no-such-pager", "PAGER")
-	contains(t, w.snap("editor"), "╭ Cannot run the editor ─", "no-such-editor --wait", "EDITOR")
+	contains(t, w.snap("viewer"), "╭ Cannot run the viewer ─", "│ no-such-pager ", "PAGER")
+	contains(t, w.snap("editor"), "╭ Cannot run the editor ─", "│ no-such-editor --wait ", "EDITOR")
 	// A program the user named is not replaced by another one.
 	if len(w.ran) != 2 {
 		t.Errorf("ran %q, want one try for each", w.ran)
@@ -1369,4 +1418,83 @@ func TestKeymapThatLeavesNoWayOut(t *testing.T) {
 	}
 	contains(t, line(w.snap("start"), -1), "F10 Quit")
 	contains(t, w.stderr.String(), "trap.keymap", "F10")
+}
+
+// The list on the screen can be older than what is on the disk. Delete asks
+// about the list, so it must not go ahead when the two disagree on what
+// would be deleted: here a file has become a directory with files in it.
+func TestDeleteWhenTheDiskNoLongerMatchesTheList(t *testing.T) {
+	w := newWorld(t, 80, 14)
+	w.scr.Script().
+		Key(kDown, kDown). // a.txt
+		Do(func() {
+			if err := os.Remove(w.path("left/a.txt")); err != nil {
+				t.Fatal(err)
+			}
+			w.write("left/a.txt/precious.txt", "p")
+		}).
+		Key(tty.F(8)).Snap("stale").Key(kEnter).Snap("fresh").
+		Key(tty.F(8)).Snap("ask").Key(kEsc).
+		Key(kQuit)
+	w.start()
+
+	contains(t, w.snap("stale"), "╭ Not deleted ", "changed")
+	if strings.Contains(w.snap("stale"), "[ Delete ]") {
+		t.Errorf("the program offers to delete what it has not shown:\n%s", w.snap("stale"))
+	}
+	if w.file("left/a.txt/precious.txt") != "p" {
+		t.Fatalf("the directory that took the file's place was deleted")
+	}
+	// The list is brought up to date, and then the question is the right one.
+	contains(t, w.snap("fresh"), "│ a.txt/ ")
+	contains(t, w.snap("ask"), `Delete "a.txt"?`, "The directory is deleted with everything in it.")
+}
+
+func TestDeleteWhenTheFileIsGoneAlready(t *testing.T) {
+	w := newWorld(t, 80, 14)
+	w.scr.Script().
+		Key(kDown, kDown).
+		Do(func() { os.Remove(w.path("left/a.txt")) }).
+		Key(tty.F(8)).Snap("stale").Key(kEnter).Snap("fresh").
+		Key(kQuit)
+	w.start()
+	contains(t, w.snap("stale"), "╭ Not deleted ")
+	if strings.Contains(w.snap("fresh"), "a.txt") || w.file("left/b.txt") != "hello world" {
+		t.Errorf("the list still shows the file, or another file was deleted in its place:\n%s", w.snap("fresh"))
+	}
+}
+
+func TestTypedPathsAreTrimmed(t *testing.T) {
+	// A blank in front of a path would make it a name in the directory of
+	// the panel: a directory called " ", with the rest of the path in it.
+	w := newWorld(t, 80, 14)
+	w.scr.Script().
+		Key(kDown, kDown, tty.F(5)).Text("  " + w.path("right/copy.txt") + " ").Key(kEnter).
+		Key(tty.F(7)).Text(" spaced ").Key(kEnter).
+		Key(kQuit)
+	w.start()
+	if w.file("right/copy.txt") != "alpha" {
+		t.Errorf("the copy did not go where the path says")
+	}
+	if !w.exists("left/spaced") || w.exists("left/ ") || w.exists("left/ spaced ") {
+		t.Errorf("the new directory has blanks around its name, or a directory named blank was made")
+	}
+}
+
+func TestMakeDirectoryElsewhereLeavesTheCursorAlone(t *testing.T) {
+	unixPictures(t)
+	w := newWorld(t, 80, 14)
+	sep := string(filepath.Separator)
+	w.scr.Script().
+		Key(kDown, kDown).
+		Key(tty.F(7)).Text(".." + sep + "right" + sep + "made").Key(kEnter).Snap("made").
+		Key(kQuit)
+	w.start()
+	if !w.exists("right/made") {
+		t.Fatalf("the directory was not made")
+	}
+	if got := status(w.snap("made")); got != " -rw-r--r--  5 bytes  2026-03-07 09:05  a.txt" {
+		t.Errorf("the cursor moved: status line %q", got)
+	}
+	contains(t, half(w.snap("made"), 1), "│ made/ ")
 }

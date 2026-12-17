@@ -279,3 +279,57 @@ func TestIntoItselfWithRelativePaths(t *testing.T) {
 	wantFailure(t, h.failures[0], "copy", up, ErrIntoItself)
 	wantTree(t, root, "d/", "d/f=f", "d/inner/")
 }
+
+// On Windows a name that ends in a dot or a blank cannot be reached by the
+// usual means: the system drops the ending and acts on the neighbour that
+// has the name without it. Such files are refused there, whatever the
+// operation. (The test makes any system behave as if it were Windows.)
+func TestNamesThatWindowsCannotTellApart(t *testing.T) {
+	root := t.TempDir()
+	dst := mkdirAll(t, filepath.Join(root, "dst"))
+	neighbour := filepath.Join(root, "report")
+	write(t, neighbour, "the neighbour")
+	odd := filepath.Join(root, "report.")
+	if err := os.WriteFile(odd, []byte("the odd one"), 0o644); err != nil {
+		t.Skipf("this system cannot make such a file: %v", err)
+	}
+	if read(t, neighbour) != "the neighbour" {
+		t.Skip("this system takes the two names for one")
+	}
+
+	for name, run := range map[string]func(*Job) error{
+		"delete": func(j *Job) error { return j.Delete([]string{odd}) },
+		"copy":   func(j *Job) error { return j.Copy([]string{odd}, dst) },
+		"move":   func(j *Job) error { return j.Move([]string{odd}, dst) },
+	} {
+		h := &fake{t: t, recovery: []Recovery{SkipThis}}
+		j := &Job{Handler: h, dropsEndings: true}
+		if err := run(j); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		h.done()
+		if len(h.failures) != 1 {
+			t.Fatalf("%s: %d failures, want 1", name, len(h.failures))
+		}
+		wantFailure(t, h.failures[0], name, odd, ErrUnsafeName)
+		wantTree(t, root, "dst/", "report=the neighbour", "report.=the odd one")
+	}
+
+	// Elsewhere the name is a name like any other.
+	j := &Job{Handler: quiet(t)}
+	if err := j.Delete([]string{odd}); err != nil {
+		t.Fatal(err)
+	}
+	wantTree(t, root, "dst/", "report=the neighbour")
+}
+
+func TestUnsafeName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"report.": true, "report ": true, "a.b.": true, " ": true, "...": true,
+		"report": false, "report.txt": false, ".hidden": false, " leading": false, ".": false, "..": false, "": false,
+	} {
+		if got := unsafeName(name); got != want {
+			t.Errorf("unsafeName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}

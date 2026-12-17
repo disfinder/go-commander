@@ -34,23 +34,52 @@ func describe(selected []panel.Entry) string {
 	return fmt.Sprintf("%d items", len(selected))
 }
 
-// resolve turns a path the user typed into a full one. A name that does not
-// start at a root is taken from the directory of the panel, and "~" stands
-// for the home directory. A separator at the end is kept: it says that the
-// path is a directory.
-func resolve(typed string, p *panel.Panel) string {
+// errDriveRelative is what resolve says to a path like "D:name".
+var errDriveRelative = errors.New("after a drive letter the path must start at the top of the drive")
+
+// resolve turns a path the user typed into a full one. Blanks around it are
+// dropped. A name that does not start at a root is taken from the directory
+// of the panel, and "~" stands for the home directory. A separator at the
+// end is kept: it says that the path is a directory.
+//
+// Windows has two kinds of path that are neither. "\name" starts at the top
+// of the drive one is on, which here is the drive of the panel. "D:name" is
+// a name in the directory one last was in on drive D, and that is something
+// this program does not keep track of, so such a path is an error.
+func resolve(typed string, p *panel.Panel) (string, error) {
+	typed = strings.TrimSpace(typed)
 	path := typed
 	if rest, ok := strings.CutPrefix(path, "~"); ok && p.Home != "" && (rest == "" || os.IsPathSeparator(rest[0])) {
 		path = p.Home + rest
 	}
-	if !filepath.IsAbs(path) {
+	switch {
+	case filepath.IsAbs(path):
+	case filepath.VolumeName(path) != "":
+		return "", errDriveRelative
+	case path != "" && os.IsPathSeparator(path[0]):
+		path = filepath.VolumeName(p.Dir) + path
+	default:
 		path = filepath.Join(p.Dir, path)
 	}
 	path = filepath.Clean(path)
 	if endsInSeparator(typed) && !endsInSeparator(path) {
 		path += separator
 	}
-	return path
+	return path, nil
+}
+
+// typedPath resolves a path the user typed, and tells the user if it cannot
+// be used. ok is false then, and also when nothing was typed.
+func (m *manager) typedPath(typed string, p *panel.Panel) (path string, ok bool) {
+	if strings.TrimSpace(typed) == "" {
+		return "", false
+	}
+	path, err := resolve(typed, p)
+	if err != nil {
+		ui.Message(m.disp, true, "Cannot use the path", strings.TrimSpace(typed), err.Error())
+		return "", false
+	}
+	return path, true
 }
 
 // transfer copies or moves the selected files to a place the user is asked
@@ -70,10 +99,13 @@ func (m *manager) transfer(op fsops.Op) {
 		offer += separator
 	}
 	typed, ok := ui.Prompt(m.disp, verb, fmt.Sprintf("%s %s to:", verb, describe(selected)), offer, verb)
-	if !ok || strings.TrimSpace(typed) == "" {
+	if !ok {
 		return
 	}
-	dest := resolve(typed, from)
+	dest, ok := m.typedPath(typed, from)
+	if !ok {
+		return
+	}
 
 	var sources []string
 	for _, e := range selected {
@@ -111,6 +143,22 @@ func (m *manager) delete() {
 			directories++
 		}
 	}
+
+	// The list is as old as the last time the directory was read, and the
+	// question is about the list. If a file has since become a directory,
+	// "delete this file?" would be answered for a whole tree. So when the
+	// disk no longer has what the list shows, nothing is deleted: the list
+	// is brought up to date and the user looks again.
+	for i, e := range selected {
+		now, err := os.Lstat(paths[i])
+		if err != nil || now.IsDir() != e.Mode.IsDir() {
+			m.reload()
+			ui.Message(m.disp, false, "Not deleted",
+				"The files have changed since the list was read.",
+				"The list is up to date now. Look again, then delete.")
+			return
+		}
+	}
 	question := []string{"Delete " + describe(selected) + "?"}
 	switch {
 	case directories > 0 && len(selected) == 1:
@@ -130,10 +178,14 @@ func (m *manager) delete() {
 func (m *manager) makeDir() {
 	p := m.here()
 	typed, ok := ui.Prompt(m.disp, "New directory", "Name of the new directory:", "", "Create")
-	if !ok || strings.TrimSpace(typed) == "" {
+	if !ok {
 		return
 	}
-	path := filepath.Clean(resolve(typed, p))
+	path, ok := m.typedPath(typed, p)
+	if !ok {
+		return
+	}
+	path = filepath.Clean(path)
 	if err := os.MkdirAll(path, 0o777); err != nil {
 		m.alert("Cannot create the directory", path, err)
 		return
@@ -141,8 +193,8 @@ func (m *manager) makeDir() {
 	m.reload()
 
 	// The cursor goes to what was made: the directory, or the topmost of
-	// several, if it is in this panel at all.
-	if rel, err := filepath.Rel(p.Dir, path); err == nil {
+	// several. If it was made somewhere else, the cursor stays.
+	if rel, err := filepath.Rel(p.Dir, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+separator) {
 		first, _, _ := strings.Cut(rel, separator)
 		p.Select(first)
 	}

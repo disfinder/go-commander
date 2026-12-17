@@ -36,6 +36,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -154,6 +155,7 @@ var (
 	ErrNotDir     = errors.New("a file with that name is in the way")
 	ErrSpecial    = errors.New("neither a file nor a directory nor a link")
 	ErrCollision  = errors.New("another file of this job has taken that name")
+	ErrUnsafeName = errors.New("this system cannot tell a name that ends in a dot or a blank from the name without it")
 )
 
 // errSkipped says that an item was left out and the job goes on.
@@ -177,6 +179,27 @@ type Job struct {
 	own ownSet // what the job has put at the destination
 
 	chunk int64 // bytes written between two looks at the Handler; 0 is the default
+
+	dropsEndings bool // the system drops a dot or blank at the end of a name
+}
+
+// unsafeName reports whether a name is one that Windows cannot reach by the
+// usual means: there the system drops a dot or a blank at the end of a name
+// before it looks for the file, and so finds the neighbour whose name has no
+// such ending, or nothing. Deleting "report." would delete "report".
+func unsafeName(name string) bool {
+	if name == "." || name == ".." {
+		return false
+	}
+	return strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ")
+}
+
+// reachable checks that the file at path is the one the system will act on.
+func (j *Job) reachable(path string) error {
+	if j.dropsEndings && unsafeName(filepath.Base(path)) {
+		return ErrUnsafeName
+	}
+	return nil
 }
 
 // defaultChunk is how much is written before the job reports progress and
@@ -218,6 +241,9 @@ func (j *Job) init() {
 	if j.FS == nil {
 		j.FS = OS{}
 	}
+	if runtime.GOOS == "windows" {
+		j.dropsEndings = true
+	}
 }
 
 // attempt runs a step until it succeeds or the user gives up on it. It
@@ -253,6 +279,9 @@ func (j *Job) enter(op Op, src, dst string) (fs.FileInfo, error) {
 	j.Handler.Working(op, src, dst)
 	var info fs.FileInfo
 	err := j.attempt(op.String(), src, func() (err error) {
+		if err := j.reachable(src); err != nil {
+			return err
+		}
 		info, err = j.FS.Lstat(src)
 		return err
 	})
@@ -744,6 +773,9 @@ func (j *Job) remove(path string) error {
 
 	var info fs.FileInfo
 	err := j.attempt("delete", path, func() (err error) {
+		if err := j.reachable(path); err != nil {
+			return err
+		}
 		info, err = j.FS.Lstat(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil // gone already

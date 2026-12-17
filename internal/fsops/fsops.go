@@ -510,6 +510,38 @@ func (j *Job) leadsTo(path string, target fs.FileInfo) bool {
 	return err == nil && j.FS.SameFile(end, target)
 }
 
+// put gives the file at from the name to, in the place of whatever has that
+// name now. That something is there, and that it may go, has been settled
+// before (see clear).
+//
+// Renaming does that in one step, where the system lets it. Windows does not
+// rename onto a link to a directory, nor onto a file that is read-only, and
+// calls it a lack of permission. Then way is made first: the link is
+// removed, or the file is made writable. That takes two steps instead of
+// one, so it is done only when the one step has been refused.
+func (j *Job) put(from, to string) error {
+	err := j.FS.Rename(from, to)
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	inWay, statErr := j.FS.Lstat(to)
+	switch {
+	case statErr != nil:
+		return err
+	case inWay.Mode()&fs.ModeSymlink != 0:
+		if j.FS.Remove(to) != nil {
+			return err
+		}
+	case inWay.Mode().IsRegular() && inWay.Mode().Perm()&0o200 == 0:
+		if j.FS.Chmod(to, inWay.Mode().Perm()|0o200) != nil {
+			return err
+		}
+	default:
+		return err
+	}
+	return j.FS.Rename(from, to)
+}
+
 // duplicate makes dst a copy of src, which is not a directory. Whatever has
 // the name dst is replaced.
 func (j *Job) duplicate(src, dst string, info fs.FileInfo) error {
@@ -594,7 +626,7 @@ func (j *Job) writeFile(src, dst string, info fs.FileInfo) (err error) {
 	j.FS.Chmod(tmp, info.Mode().Perm())
 	j.FS.Chtimes(tmp, info.ModTime())
 
-	if err := j.FS.Rename(tmp, dst); err != nil {
+	if err := j.put(tmp, dst); err != nil {
 		return err
 	}
 	j.keep(dst)
@@ -612,7 +644,7 @@ func (j *Job) writeLink(src, dst string) error {
 	if err := j.FS.Symlink(target, tmp); err != nil {
 		return err
 	}
-	if err := j.FS.Rename(tmp, dst); err != nil {
+	if err := j.put(tmp, dst); err != nil {
 		j.FS.Remove(tmp)
 		return err
 	}
@@ -635,7 +667,7 @@ func (j *Job) moveFile(src, dst string, info fs.FileInfo) error {
 	}
 	copied := false
 	err := j.attempt("move", src, func() error {
-		err := j.FS.Rename(src, dst)
+		err := j.put(src, dst)
 		if err == nil || !worthCopying(err) {
 			return err
 		}

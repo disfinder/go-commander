@@ -672,9 +672,6 @@ func TestCopyEmptyFile(t *testing.T) {
 }
 
 func TestCopyReadOnlyFile(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("needs permissions")
-	}
 	root := t.TempDir()
 	src, dst := filepath.Join(root, "src", "a.txt"), filepath.Join(root, "dst")
 	writeMode(t, src, "one", 0o444)

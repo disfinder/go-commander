@@ -4,6 +4,7 @@
 package fsops
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -37,7 +38,8 @@ func TestLinkOntoTheFileItPointsTo(t *testing.T) {
 			t.Fatalf("%v: %d failures, want 1", op, len(h.failures))
 		}
 		wantFailure(t, h.failures[0], op.String(), link, ErrSameFile)
-		wantTree(t, root, "left/", "left/report.txt -> ../right/report.txt", "right/", "right/report.txt=the only copy of the report")
+		wantTree(t, root, "left/", "left/report.txt -> "+filepath.Join("..", "right", "report.txt"),
+			"right/", "right/report.txt=the only copy of the report")
 	}
 }
 
@@ -333,4 +335,80 @@ func TestUnsafeName(t *testing.T) {
 			t.Errorf("unsafeName(%q) = %v, want %v", name, got, want)
 		}
 	}
+}
+
+// strictRename is a Rename as Windows has it: it refuses, as a lack of
+// permission, to put a file onto a link or onto a file that is read-only.
+func strictRename(oldname, newname string) error {
+	if inWay, err := os.Lstat(newname); err == nil &&
+		(inWay.Mode()&fs.ModeSymlink != 0 || (inWay.Mode().IsRegular() && inWay.Mode().Perm()&0o200 == 0)) {
+		return &os.LinkError{Op: "rename", Old: oldname, New: newname, Err: fs.ErrPermission}
+	}
+	return os.Rename(oldname, newname)
+}
+
+// The user has agreed to replace what is in the way. Where the system does
+// not rename onto such a thing, the job makes way for the new file itself.
+func TestReplacingWhatTheSystemWillNotRenameOnto(t *testing.T) {
+	for _, op := range []Op{Copying, Moving} {
+		root := t.TempDir()
+		src, dst := mkdirAll(t, filepath.Join(root, "src")), mkdirAll(t, filepath.Join(root, "dst"))
+		write(t, filepath.Join(src, "over-link"), "new 1")
+		write(t, filepath.Join(src, "over-read-only"), "new 2")
+		symlink(t, "elsewhere", filepath.Join(src, "link-over-link"))
+		write(t, filepath.Join(dst, "kept", "inside.txt"), "must stay")
+		symlink(t, "kept", filepath.Join(dst, "over-link")) // a link to a directory
+		writeMode(t, filepath.Join(dst, "over-read-only"), "old", 0o444)
+		symlink(t, "kept", filepath.Join(dst, "link-over-link"))
+
+		h := &fake{t: t, answers: []Answer{OverwriteAll}}
+		j := &Job{Handler: h, FS: faultFS{rename: strictRename}}
+		sources := []string{filepath.Join(src, "link-over-link"), filepath.Join(src, "over-link"), filepath.Join(src, "over-read-only")}
+		var err error
+		if op == Moving {
+			err = j.Move(sources, dst)
+		} else {
+			err = j.Copy(sources, dst)
+		}
+		if err != nil {
+			t.Fatalf("%v: %v", op, err)
+		}
+		h.done()
+		if len(h.failures) != 0 {
+			t.Fatalf("%v: failures: %v", op, h.failures)
+		}
+		wantTree(t, dst,
+			"kept/", "kept/inside.txt=must stay",
+			"link-over-link -> elsewhere", "over-link=new 1", "over-read-only=new 2")
+		if len(j.Done) != 3 {
+			t.Errorf("%v: Done = %v", op, j.Done)
+		}
+		noLeftovers(t, root)
+	}
+}
+
+// If way cannot be made either, the failure is the one the system gave, and
+// nothing is lost.
+func TestReplacingFailsWhenWayCannotBeMade(t *testing.T) {
+	root := t.TempDir()
+	src, dst := filepath.Join(root, "src", "name"), mkdirAll(t, filepath.Join(root, "dst"))
+	write(t, src, "new")
+	write(t, filepath.Join(dst, "kept", "inside.txt"), "must stay")
+	symlink(t, "kept", filepath.Join(dst, "name"))
+
+	fsys := faultFS{rename: strictRename, remove: func(name string) error {
+		if name == filepath.Join(dst, "name") {
+			return &fs.PathError{Op: "remove", Path: name, Err: fs.ErrPermission}
+		}
+		return os.Remove(name)
+	}}
+	h := &fake{t: t, answers: []Answer{Overwrite}, recovery: []Recovery{SkipThis}}
+	j := &Job{Handler: h, FS: fsys}
+	if err := j.Copy([]string{src}, dst); err != nil {
+		t.Fatal(err)
+	}
+	h.done()
+	wantFailure(t, h.failures[0], "copy", src, fs.ErrPermission)
+	wantTree(t, dst, "kept/", "kept/inside.txt=must stay", "name -> kept")
+	noLeftovers(t, root)
 }

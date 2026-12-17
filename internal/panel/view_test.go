@@ -30,8 +30,12 @@ func draw(p *Panel, cols, lines int, active bool) *tty.MemScreen {
 	return scr
 }
 
+// wantScreen compares the screen with a picture. The pictures are drawn with
+// the path separator of Unix; the title of the panel has the one of the
+// system the test runs on.
 func wantScreen(t *testing.T, scr *tty.MemScreen, picture string) {
 	t.Helper()
+	picture = strings.ReplaceAll(picture, "~/root", "~"+string(filepath.Separator)+"root")
 	if got, want := scr.Text(), strings.Trim(picture, "\n"); got != want {
 		t.Errorf("the screen shows\n%s\nwant\n%s", got, want)
 	}

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/disfinder/go-commander/internal/fsops"
 	"github.com/disfinder/go-commander/internal/text"
 	"github.com/disfinder/go-commander/internal/theme"
 	"github.com/disfinder/go-commander/internal/tty"
@@ -1320,7 +1321,8 @@ func TestSkinOption(t *testing.T) {
 		}
 
 		// The lines of the skin, and its colours.
-		contains(t, line(w.snap("start"), 0), "+ ~/left ====", "=++ ~/right ===")
+		sep := string(filepath.Separator)
+		contains(t, line(w.snap("start"), 0), "+ ~"+sep+"left ====", "=++ ~"+sep+"right ===")
 		contains(t, line(w.snap("start"), 3), "! docs/")
 		lightgray, blue, black := tty.Palette(7), tty.Palette(4), tty.Palette(0)
 		for name, check := range map[string]struct {
@@ -1350,16 +1352,20 @@ func TestSkinOptionErrors(t *testing.T) {
 	sys := w.system()
 	sys.Open = func() (tty.Screen, error) { opened = true; return w.scr, nil }
 
+	// How the system says that a file is not there.
+	_, missing := os.ReadFile(w.path("missing.ini"))
+	notThere := fsops.Reason(missing)
+
 	tests := []struct {
 		name string
 		args []string
 		want []string // all in the error message
 	}{
-		{"a file that is not there", []string{"--skin", w.path("missing.ini")}, []string{"missing.ini", "no such file"}},
+		{"a file that is not there", []string{"--skin", w.path("missing.ini")}, []string{"missing.ini", notThere}},
 		{"a file with a mistake", []string{"--skin", w.path("bad.ini")}, []string{"bad.ini", "[core] selected", `"blak"`}},
 		{"no file name", []string{"--skin"}, []string{"--skin", "file"}},
 		{"no keymap name", []string{w.left, "--keymap"}, []string{"--keymap", "file"}},
-		{"a keymap that is not there", []string{"--keymap=" + w.path("missing.keymap")}, []string{"missing.keymap", "no such file"}},
+		{"a keymap that is not there", []string{"--keymap=" + w.path("missing.keymap")}, []string{"missing.keymap", notThere}},
 		{"a keymap with a mistake", []string{"--keymap", w.path("bad.ini") + "x"}, []string{"bad.inix"}},
 	}
 	for _, tt := range tests {
@@ -1484,8 +1490,19 @@ func TestTypedPathsAreTrimmed(t *testing.T) {
 	if w.file("right/copy.txt") != "alpha" {
 		t.Errorf("the copy did not go where the path says")
 	}
-	if !w.exists("left/spaced") || w.exists("left/ ") || w.exists("left/ spaced ") {
-		t.Errorf("the new directory has blanks around its name, or a directory named blank was made")
+	// The names are read from the directory itself: asking whether " " is
+	// there gives a wrong yes on a system that drops blanks at the end of
+	// a name.
+	entries, err := os.ReadDir(w.left)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if want := []string{"a.txt", "b.txt", "docs", "spaced"}; !reflect.DeepEqual(names, want) {
+		t.Errorf("the directory holds %q, want %q: no blanks around the new name, and no directory named blank", names, want)
 	}
 }
 
@@ -1524,7 +1541,8 @@ func TestScreenWhereLineCharactersAreWide(t *testing.T) {
 	w.start()
 
 	start := w.snap("start")
-	contains(t, line(start, 0), "+ ~/left ---", "-++ ~/right ---")
+	sep := string(filepath.Separator)
+	contains(t, line(start, 0), "+ ~"+sep+"left ---", "-++ ~"+sep+"right ---")
 	// The name that does not fit is cut with the ellipsis, which is wide
 	// here, and the row still ends where the frame is.
 	contains(t, start, "|", Ellipsis)

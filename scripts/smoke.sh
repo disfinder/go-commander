@@ -192,15 +192,16 @@ fi
 
 # A program that is killed must not leave the shell with a terminal that is
 # raw and on the other screen. The second window runs gocmd through a script
-# that notes its process number and the terminal settings before and after.
+# that notes its process number and the terminal settings before and after
+# (stty -g: the settings in one line, without the size of the window).
 echo "smoke: a killed gocmd gives the terminal back"
 cat >"$work/killrun" <<'SCRIPT'
 #!/bin/sh
 # usage: killrun WORKDIR HOME GOCMD
-stty -a >"$1/stty-before"
+stty -g >"$1/stty-before"
 sh -c 'echo $$ >"$1/pid"; exec env HOME="$2" "$3" "$2/left" "$2/right"' sh "$1" "$2" "$3"
 echo "KILLED_EXIT=$?"
-stty -a >"$1/stty-after"
+stty -g >"$1/stty-after"
 cat
 SCRIPT
 chmod +x "$work/killrun"
@@ -210,7 +211,10 @@ wait_for "F10 Quit"
 kill "$(cat "$work/pid")"
 wait_for "KILLED_EXIT=143"
 wait_until test -f "$work/stty-after"
-cmp -s "$work/stty-before" "$work/stty-after" || fail "the terminal settings are not what they were before gocmd ran"
+cmp -s "$work/stty-before" "$work/stty-after" ||
+    fail "the terminal settings are not what they were before gocmd ran:
+  before: $(cat "$work/stty-before")
+  after:  $(cat "$work/stty-after")"
 if screen | grep -q '╭'; then
     fail "the screen of the killed program is still visible"
 fi

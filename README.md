@@ -127,7 +127,18 @@ name.
   gives to something `gocmd` does not have does nothing. Key names that cannot be read are
   reported when the program starts.
 
+## Installing
+
+With Go 1.26 or newer:
+
+    go install github.com/disfinder/go-commander/cmd/gocmd@latest
+
+This puts `gocmd` where Go puts programs, `$(go env GOPATH)/bin`. There are no packaged
+releases yet.
+
 ## Building
+
+In a copy of the repository:
 
     make                  # build ./gocmd for this machine
     ./gocmd [directory [other directory]]

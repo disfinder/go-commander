@@ -48,7 +48,9 @@ echo "PAGER SHOWS: $(cat "$1")"
 SCRIPT
 chmod +x "$work/editor" "$work/pager"
 
-screen() { tm capture-pane -p -t main; }
+# pane is the tmux pane the helpers below look at and type into.
+pane=main
+screen() { tm capture-pane -p -t "$pane"; }
 
 fail() {
     echo "smoke: FAIL: $1" >&2
@@ -87,8 +89,8 @@ wait_until() {
 # bottom_on N: the bottom line of both panels is line N of the screen.
 bottom_on() { screen | sed -n "${1}p" | grep -q '^╰.*╯╰.*╯$'; }
 
-press() { tm send-keys -t main "$@"; }
-type_text() { tm send-keys -t main -l "$1"; }
+press() { tm send-keys -t "$pane" "$@"; }
+type_text() { tm send-keys -t "$pane" -l "$1"; }
 
 # The pane prints the program's exit code and then stays open for inspection.
 tm new-session -d -s main -x 80 -y 24 \
@@ -186,5 +188,31 @@ wait_for "GOCMD_EXIT=0"
 if screen | grep -q '╭'; then
     fail "the program's screen is still visible after it ended"
 fi
+
+# A program that is killed must not leave the shell with a terminal that is
+# raw and on the other screen. The second window runs gocmd through a script
+# that notes its process number and the terminal settings before and after.
+echo "smoke: a killed gocmd gives the terminal back"
+cat >"$work/killrun" <<'SCRIPT'
+#!/bin/sh
+# usage: killrun WORKDIR HOME GOCMD
+stty -a >"$1/stty-before"
+sh -c 'echo $$ >"$1/pid"; exec env HOME="$2" "$3" "$2/left" "$2/right"' sh "$1" "$2" "$3"
+echo "KILLED_EXIT=$?"
+stty -a >"$1/stty-after"
+cat
+SCRIPT
+chmod +x "$work/killrun"
+tm new-window -d -t main -n kill "'$work/killrun' '$work' '$home' '$root/gocmd'"
+pane=main:kill
+wait_for "F10 Quit"
+kill "$(cat "$work/pid")"
+wait_for "KILLED_EXIT=143"
+wait_until test -f "$work/stty-after"
+cmp -s "$work/stty-before" "$work/stty-after" || fail "the terminal settings are not what they were before gocmd ran"
+if screen | grep -q '╭'; then
+    fail "the screen of the killed program is still visible"
+fi
+pane=main
 
 echo "smoke: ok"

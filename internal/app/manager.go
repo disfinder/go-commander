@@ -24,6 +24,7 @@ type manager struct {
 	keys   *keys.Map
 	panels [2]*panel.Panel
 	active int // the index of the panel that has the focus
+	life   *lifeline
 
 	quit bool
 	lost error // why the terminal could not be taken back after a program ran

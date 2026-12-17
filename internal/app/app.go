@@ -41,6 +41,8 @@ type System struct {
 	WaitEnter func()
 	// Now reads the clock.
 	Now func() time.Time
+
+	exit func(code int) // ends the process; tests put their own here
 }
 
 func (s *System) fill() {
@@ -64,6 +66,9 @@ func (s *System) fill() {
 	}
 	if s.Now == nil {
 		s.Now = time.Now
+	}
+	if s.exit == nil {
+		s.exit = os.Exit
 	}
 }
 
@@ -204,13 +209,29 @@ func Main(args []string, sys System) int {
 	if err != nil {
 		return fail("%v", err)
 	}
+	// From here on the terminal is ours, and must be given back whatever
+	// happens: when the user quits, when the program is killed, and when it
+	// has a bug. After a panic the terminal comes first, or nobody could
+	// read what the panic says.
+	life := watchSignals(scr, sys.exit)
 	m := &manager{
 		sys:    &sys,
 		disp:   ui.NewDisplay(scr, look),
 		keys:   keymap,
 		panels: panels,
+		life:   life,
 	}
-	m.run()
+	func() {
+		defer func() {
+			if bug := recover(); bug != nil {
+				life.stop()
+				scr.Fini()
+				panic(bug)
+			}
+		}()
+		m.run()
+	}()
+	life.stop()
 	scr.Fini()
 
 	if m.lost != nil {

@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"os/signal"
 	"runtime"
 	"slices"
 	"strings"
@@ -84,6 +83,8 @@ func (m *manager) hand(kind, variable string, commands [][]string, file string, 
 		return
 	}
 
+	// Ctrl-C is for the program that has the terminal now, not for us.
+	m.life.lent.Store(true)
 	var command []string
 	var err error
 	for _, command = range commands {
@@ -96,6 +97,7 @@ func (m *manager) hand(kind, variable string, commands [][]string, file string, 
 			break
 		}
 	}
+	m.life.lent.Store(false)
 
 	if resumeErr := scr.Resume(); resumeErr != nil {
 		// Without a terminal there is nothing left to do but end.
@@ -121,13 +123,8 @@ func runProgram(argv []string) error {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 
-	// Ctrl-C is for the program in the foreground. Catching the signal
-	// keeps it from ending the file manager too; the program that is
-	// started does not inherit the catching.
-	interrupts := make(chan os.Signal, 1)
-	signal.Notify(interrupts, os.Interrupt)
-	defer signal.Stop(interrupts)
-
+	// Ctrl-C typed while the program runs reaches us too. That it does not
+	// end the file manager is seen to where signals are watched (lifeline).
 	err := cmd.Run()
 	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) {
 		return nil // it ran; how it ended is its own business

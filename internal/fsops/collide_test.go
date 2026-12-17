@@ -1,0 +1,281 @@
+// Part of go-commander.
+
+package fsops
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+// A link that is copied or moved onto the very file it points to must not
+// replace that file: all that would be left is a link to itself.
+func TestLinkOntoTheFileItPointsTo(t *testing.T) {
+	for _, op := range []Op{Copying, Moving} {
+		root := t.TempDir()
+		left, right := mkdirAll(t, filepath.Join(root, "left")), mkdirAll(t, filepath.Join(root, "right"))
+		write(t, filepath.Join(right, "report.txt"), "the only copy of the report")
+		link := filepath.Join(left, "report.txt")
+		symlink(t, filepath.Join("..", "right", "report.txt"), link)
+
+		// The user would say "replace"; the job must not even ask.
+		h := &fake{t: t, recovery: []Recovery{SkipThis}}
+		j := &Job{Handler: h}
+		var err error
+		if op == Moving {
+			err = j.Move([]string{link}, right)
+		} else {
+			err = j.Copy([]string{link}, right)
+		}
+		if err != nil {
+			t.Fatalf("%v: %v", op, err)
+		}
+		h.done()
+		if len(h.failures) != 1 {
+			t.Fatalf("%v: %d failures, want 1", op, len(h.failures))
+		}
+		wantFailure(t, h.failures[0], op.String(), link, ErrSameFile)
+		wantTree(t, root, "left/", "left/report.txt -> ../right/report.txt", "right/", "right/report.txt=the only copy of the report")
+	}
+}
+
+// A link through a directory link counts as well: what matters is where the
+// link leads, not how it is written.
+func TestLinkOntoTheFileItPointsToByAnotherPath(t *testing.T) {
+	root := t.TempDir()
+	left, right := mkdirAll(t, filepath.Join(root, "left")), mkdirAll(t, filepath.Join(root, "right"))
+	write(t, filepath.Join(right, "report.txt"), "the report")
+	symlink(t, right, filepath.Join(root, "alias"))
+	link := filepath.Join(left, "report.txt")
+	symlink(t, filepath.Join(root, "alias", "report.txt"), link)
+
+	h := &fake{t: t, recovery: []Recovery{SkipThis}}
+	if err := (&Job{Handler: h}).Copy([]string{link}, right); err != nil {
+		t.Fatal(err)
+	}
+	h.done()
+	if read(t, filepath.Join(right, "report.txt")) != "the report" {
+		t.Errorf("the report was replaced")
+	}
+}
+
+// A link may replace another link that leads to the same place, and a file
+// may replace a link that points to it: nothing is lost either way.
+func TestLinkAndFileThatMayReplaceEachOther(t *testing.T) {
+	root := t.TempDir()
+	left, right := mkdirAll(t, filepath.Join(root, "left")), mkdirAll(t, filepath.Join(root, "right"))
+	write(t, filepath.Join(root, "target"), "T")
+	symlink(t, filepath.Join(root, "target"), filepath.Join(left, "a"))
+	symlink(t, filepath.Join(root, "target"), filepath.Join(right, "a"))
+	write(t, filepath.Join(left, "b"), "B")
+	symlink(t, filepath.Join(left, "b"), filepath.Join(right, "b"))
+
+	h := &fake{t: t, answers: []Answer{Overwrite, Overwrite}}
+	if err := (&Job{Handler: h}).Copy([]string{filepath.Join(left, "a"), filepath.Join(left, "b")}, right); err != nil {
+		t.Fatal(err)
+	}
+	h.done()
+	wantTree(t, right, "a -> "+filepath.Join(root, "target"), "b=B")
+	wantTree(t, left, "a -> "+filepath.Join(root, "target"), "b=B")
+}
+
+// Two sources that end up under one name: the second must not replace the
+// first, whatever was said about replacing. For a move, the first is the
+// only copy there is by then.
+func TestTwoSourcesForOneName(t *testing.T) {
+	for _, op := range []Op{Copying, Moving} {
+		root := t.TempDir()
+		dst := mkdirAll(t, filepath.Join(root, "dst"))
+		first, second := filepath.Join(root, "a", "notes"), filepath.Join(root, "b", "notes")
+		other := filepath.Join(root, "a", "other")
+		write(t, first, "from a")
+		write(t, second, "from b")
+		write(t, other, "new")
+		write(t, filepath.Join(dst, "other"), "old")
+
+		// "Replace all" is given for a file that was there before. It does
+		// not cover what the job itself brings.
+		h := &fake{t: t, answers: []Answer{OverwriteAll}, recovery: []Recovery{SkipThis}}
+		j := &Job{Handler: h}
+		var err error
+		if op == Moving {
+			err = j.Move([]string{other, first, second}, dst)
+		} else {
+			err = j.Copy([]string{other, first, second}, dst)
+		}
+		if err != nil {
+			t.Fatalf("%v: %v", op, err)
+		}
+		h.done()
+		if len(h.failures) != 1 {
+			t.Fatalf("%v: %d failures, want 1", op, len(h.failures))
+		}
+		wantFailure(t, h.failures[0], op.String(), second, ErrCollision)
+		wantTree(t, dst, "notes=from a", "other=new")
+		if read(t, second) != "from b" {
+			t.Errorf("%v: the second file must stay where it was", op)
+		}
+		if !reflect.DeepEqual(j.Done, []string{other, first}) {
+			t.Errorf("%v: Done = %v", op, j.Done)
+		}
+	}
+}
+
+func TestTheSameSourceTwice(t *testing.T) {
+	root := t.TempDir()
+	src, dst := filepath.Join(root, "x"), mkdirAll(t, filepath.Join(root, "dst"))
+	write(t, src, "X")
+	h := &fake{t: t, recovery: []Recovery{SkipThis}}
+	if err := (&Job{Handler: h}).Copy([]string{src, src}, dst); err != nil {
+		t.Fatal(err)
+	}
+	h.done()
+	wantFailure(t, h.failures[0], "copy", src, ErrCollision)
+	wantTree(t, dst, "x=X")
+}
+
+// The same for directories: what is merged into a directory that this job
+// brought must not replace anything in it.
+func TestTwoSourceDirectoriesForOneName(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		fsys func(dst string) FS
+	}{
+		{"moved by renaming", func(string) FS { return OS{} }},
+		{"moved to another disk", func(dst string) FS { return faultFS{rename: twoDisks(dst)} }},
+	} {
+		root := t.TempDir()
+		dst := mkdirAll(t, filepath.Join(root, "dst"))
+		write(t, filepath.Join(root, "a", "d", "same"), "from a")
+		write(t, filepath.Join(root, "a", "d", "only-a"), "A")
+		write(t, filepath.Join(root, "b", "d", "same"), "from b")
+		write(t, filepath.Join(root, "b", "d", "only-b"), "B")
+		write(t, filepath.Join(root, "a", "other"), "new")
+		write(t, filepath.Join(dst, "other"), "old")
+
+		h := &fake{t: t, answers: []Answer{OverwriteAll}, recovery: []Recovery{SkipThis}}
+		j := &Job{Handler: h, FS: tt.fsys(dst)}
+		sources := []string{filepath.Join(root, "a", "other"), filepath.Join(root, "a", "d"), filepath.Join(root, "b", "d")}
+		if err := j.Move(sources, dst); err != nil {
+			t.Fatalf("%s: %v", tt.name, err)
+		}
+		h.done()
+		if len(h.failures) != 1 {
+			t.Fatalf("%s: %d failures, want 1: %v", tt.name, len(h.failures), h.failures)
+		}
+		wantFailure(t, h.failures[0], "move", filepath.Join(root, "b", "d", "same"), ErrCollision)
+		wantTree(t, dst, "d/", "d/only-a=A", "d/only-b=B", "d/same=from a", "other=new")
+		// What could not be merged stays, with the directory that holds it.
+		wantTree(t, filepath.Join(root, "b"), "d/", "d/same=from b")
+	}
+}
+
+func TestTwoSourcesForOneNameThatDifferInCapitals(t *testing.T) {
+	root := t.TempDir()
+	if !caseBlind(t, root) {
+		t.Skip("this file system tells capitals from small letters")
+	}
+	dst := mkdirAll(t, filepath.Join(root, "dst"))
+	first, second := filepath.Join(root, "a", "Makefile"), filepath.Join(root, "b", "makefile")
+	write(t, first, "from a")
+	write(t, second, "from b")
+
+	h := &fake{t: t, recovery: []Recovery{SkipThis}}
+	j := &Job{Handler: h}
+	if err := j.Move([]string{first, second}, dst); err != nil {
+		t.Fatal(err)
+	}
+	h.done()
+	wantFailure(t, h.failures[0], "move", second, ErrCollision)
+	if read(t, filepath.Join(dst, "Makefile")) != "from a" || read(t, second) != "from b" {
+		t.Errorf("a file was lost")
+	}
+}
+
+// A link in the destination is not a directory to merge into, wherever it
+// leads: it could lead back into what is being copied.
+func TestDirectoryIsNotMergedThroughALink(t *testing.T) {
+	for _, op := range []Op{Copying, Moving} {
+		root := t.TempDir()
+		src, dst := filepath.Join(root, "S"), filepath.Join(root, "D")
+		write(t, filepath.Join(src, "a", "sub", "in", "deep.txt"), "deep")
+		write(t, filepath.Join(src, "a", "sub", "f.txt"), "f")
+		write(t, filepath.Join(src, "a", "top.txt"), "top")
+		mkdir(t, filepath.Join(dst, "a"))
+		symlink(t, filepath.Join(src, "a", "sub", "in"), filepath.Join(dst, "a", "sub"))
+
+		h := &fake{t: t, recovery: []Recovery{SkipThis}}
+		j := &Job{Handler: h}
+		var err error
+		if op == Moving {
+			err = j.Move([]string{filepath.Join(src, "a")}, dst)
+		} else {
+			err = j.Copy([]string{filepath.Join(src, "a")}, dst)
+		}
+		if err != nil {
+			t.Fatalf("%v: %v", op, err)
+		}
+		h.done()
+		if len(h.failures) != 1 {
+			t.Fatalf("%v: %d failures, want 1: %v", op, len(h.failures), h.failures)
+		}
+		wantFailure(t, h.failures[0], "create directory", filepath.Join(dst, "a", "sub"), ErrNotDir)
+		// The part that could not go stays whole, and nothing was put into it.
+		wantTree(t, filepath.Join(src, "a", "sub"), "f.txt=f", "in/", "in/deep.txt=deep")
+		if read(t, filepath.Join(dst, "a", "top.txt")) != "top" {
+			t.Errorf("%v: the rest of the directory was not transferred", op)
+		}
+	}
+}
+
+// Should a job ever meet, among its sources, a directory that it made itself,
+// it is copying its own output, and that has no end.
+func TestDirectoryThatTheJobMadeIsNotASource(t *testing.T) {
+	root := t.TempDir()
+	src, dst := mkdirAll(t, filepath.Join(root, "src")), filepath.Join(root, "dst")
+	write(t, filepath.Join(src, "f"), "f")
+	info, err := os.Lstat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	h := &fake{t: t, recovery: []Recovery{SkipThis}}
+	j := &Job{Handler: h, FS: OS{}}
+	j.own.add(src, info) // as if the job had made it
+	if err := j.dir(Copying, src, dst, info); err != errSkipped {
+		t.Fatalf("dir = %v, want it skipped", err)
+	}
+	wantFailure(t, h.failures[0], "copy", src, ErrIntoItself)
+	if exists(dst) {
+		t.Errorf("the copy was started")
+	}
+}
+
+func TestIntoItselfWithRelativePaths(t *testing.T) {
+	root := t.TempDir()
+	write(t, filepath.Join(root, "d", "f"), "f")
+	t.Chdir(root)
+	h := &fake{t: t, recovery: []Recovery{SkipThis}}
+	if err := (&Job{Handler: h}).Copy([]string{"d"}, filepath.Join("d", "sub")+string(filepath.Separator)); err != nil {
+		t.Fatal(err)
+	}
+	h.done()
+	wantFailure(t, h.failures[0], "copy", "d", ErrIntoItself)
+	wantTree(t, root, "d/", "d/f=f")
+
+	// The same from inside the directory, where its name is two levels up.
+	mkdir(t, filepath.Join(root, "d", "inner"))
+	t.Chdir(filepath.Join(root, "d", "inner"))
+	up := filepath.Join("..", "..", "d")
+	h = &fake{t: t, recovery: []Recovery{SkipThis}}
+	if err := (&Job{Handler: h}).Copy([]string{up}, "new"+string(filepath.Separator)); err != nil {
+		t.Fatal(err)
+	}
+	h.done()
+	if len(h.failures) != 1 {
+		t.Fatalf("%d failures, want 1", len(h.failures))
+	}
+	wantFailure(t, h.failures[0], "copy", up, ErrIntoItself)
+	wantTree(t, root, "d/", "d/f=f", "d/inner/")
+}

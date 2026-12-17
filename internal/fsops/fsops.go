@@ -16,7 +16,12 @@
 //     original as far as the file system allows. Owners, extended
 //     attributes and hard links are not kept, and a file with holes in it
 //     (a sparse file) is written out in full.
-//   - A symbolic link is copied as a link. It is never followed.
+//   - A symbolic link is copied as a link. It is never followed: not in the
+//     source, and not in the destination, where a link with the name of a
+//     directory that is being copied is in the way like a file would be.
+//   - What a job has put in place it never replaces. If two of its sources
+//     come to the same name (which happens when a file system ignores
+//     capitals), the second is reported and left where it was.
 //   - A move is a rename where that works, and a copy followed by a delete
 //     where it does not (to another disk).
 //   - Deleting a directory deletes everything in it. A link to a directory
@@ -148,6 +153,7 @@ var (
 	ErrIsDir      = errors.New("a directory with that name is in the way")
 	ErrNotDir     = errors.New("a file with that name is in the way")
 	ErrSpecial    = errors.New("neither a file nor a directory nor a link")
+	ErrCollision  = errors.New("another file of this job has taken that name")
 )
 
 // errSkipped says that an item was left out and the job goes on.
@@ -167,6 +173,8 @@ type Job struct {
 	overwriteAll bool // the answer to all further conflicts is yes
 	skipAll      bool // the answer to all further conflicts is no
 	skipErrors   bool // all further failures are skipped
+
+	own ownSet // what the job has put at the destination
 
 	chunk int64 // bytes written between two looks at the Handler; 0 is the default
 }
@@ -308,6 +316,7 @@ func (j *Job) top(op Op, src, dst string) error {
 		err := j.attempt(op.String(), src, func() error { return j.FS.Rename(src, dst) })
 		if err == nil {
 			j.count(info)
+			j.keep(dst)
 		}
 		return err
 	}
@@ -334,19 +343,46 @@ func (j *Job) count(info fs.FileInfo) {
 	}
 }
 
+// keep remembers that the job has put the file or directory at path in place.
+func (j *Job) keep(path string) {
+	if info, err := j.FS.Lstat(path); err == nil {
+		j.own.add(path, info)
+	}
+}
+
+// inOwnDir reports whether path lies in a directory that the job has put in
+// place. Everything in such a directory came with the job.
+func (j *Job) inOwnDir(path string) bool {
+	if j.own.empty() {
+		return false
+	}
+	for dir := filepath.Dir(path); ; {
+		if info, err := j.FS.Lstat(dir); err == nil && info.IsDir() && j.own.has(j.FS, dir, info) {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
 // place checks that the directory described by info is not about to be put
 // onto itself or into itself.
 func (j *Job) place(dst string, info fs.FileInfo) error {
 	if existing, err := j.FS.Stat(dst); err == nil && j.FS.SameFile(existing, info) {
 		return ErrSameFile
 	}
-	// Where dst will really be: the links resolved in the part of the path
-	// that exists already. The directories above that place are the ones
-	// the copy would be inside of.
+	// Where dst will really be: the part of its path that exists already,
+	// with the links in it resolved. The directories above that place are
+	// the ones the copy would be inside of.
 	dir := dst
+	if abs, err := filepath.Abs(dst); err == nil {
+		dir = abs
+	}
 	for {
-		if resolved, err := j.FS.EvalSymlinks(dir); err == nil {
-			dir = resolved
+		if _, err := j.FS.Stat(dir); err == nil {
 			break
 		}
 		parent := filepath.Dir(dir)
@@ -354,6 +390,9 @@ func (j *Job) place(dst string, info fs.FileInfo) error {
 			break
 		}
 		dir = parent
+	}
+	if resolved, err := j.FS.EvalSymlinks(dir); err == nil {
+		dir = resolved
 	}
 	for {
 		if above, err := j.FS.Stat(dir); err == nil && j.FS.SameFile(above, info) {
@@ -396,8 +435,16 @@ func (j *Job) clear(op Op, src, dst string, info fs.FileInfo) error {
 			return err
 		case j.FS.SameFile(info, existing):
 			return ErrSameFile
+		case info.Mode()&fs.ModeSymlink != 0 && j.leadsTo(src, existing):
+			// A link put in the place of the file it points to would point
+			// to itself, and the file would be gone.
+			return ErrSameFile
 		case existing.IsDir():
 			return ErrIsDir
+		case j.own.has(j.FS, dst, existing) || j.inOwnDir(dst):
+			// Not a question for the user: by now this may be the only
+			// copy of what was put there.
+			return ErrCollision
 		}
 		return nil
 	})
@@ -424,6 +471,13 @@ func (j *Job) clear(op Op, src, dst string, info fs.FileInfo) error {
 		return errSkipped
 	}
 	return ErrStopped
+}
+
+// leadsTo reports whether the link at path points, in the end, to the file
+// whose details are target.
+func (j *Job) leadsTo(path string, target fs.FileInfo) bool {
+	end, err := j.FS.Stat(path)
+	return err == nil && j.FS.SameFile(end, target)
 }
 
 // duplicate makes dst a copy of src, which is not a directory. Whatever has
@@ -513,6 +567,7 @@ func (j *Job) writeFile(src, dst string, info fs.FileInfo) (err error) {
 	if err := j.FS.Rename(tmp, dst); err != nil {
 		return err
 	}
+	j.keep(dst)
 	j.Files++
 	j.Bytes += done
 	return nil
@@ -531,6 +586,7 @@ func (j *Job) writeLink(src, dst string) error {
 		j.FS.Remove(tmp)
 		return err
 	}
+	j.keep(dst)
 	j.Files++
 	return nil
 }
@@ -563,6 +619,7 @@ func (j *Job) moveFile(src, dst string, info fs.FileInfo) error {
 		return err
 	}
 	if !copied {
+		j.keep(dst)
 		j.Files++
 		return nil
 	}
@@ -571,29 +628,43 @@ func (j *Job) moveFile(src, dst string, info fs.FileInfo) error {
 
 // dir copies or moves a directory.
 func (j *Job) dir(op Op, src, dst string, info fs.FileInfo) error {
+	// A directory that the job itself has made is not a source: the job
+	// would be copying its own output, and that has no end.
+	err := j.attempt(op.String(), src, func() error {
+		if j.own.has(j.FS, src, info) {
+			return ErrIntoItself
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
 	if op == Moving {
 		if moved, err := j.renameDir(src, dst); moved || err != nil {
 			return err
 		}
 	}
 
-	// Either dst is a new directory, or the two directories are merged.
+	// Either dst is a new directory, or the two directories are merged. A
+	// link is not followed for that, wherever it leads: it is in the way.
 	created := false
-	err := j.attempt("create directory", dst, func() error {
-		switch existing, err := j.FS.Stat(dst); {
-		case err == nil && existing.IsDir():
+	err = j.attempt("create directory", dst, func() error {
+		switch existing, err := j.FS.Lstat(dst); {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return err
+		case existing.IsDir():
 			return nil
-		case err == nil:
+		default:
 			return ErrNotDir
-		}
-		if _, err := j.FS.Lstat(dst); err == nil {
-			return ErrNotDir // a link that leads nowhere
 		}
 		// For now the owner may write, whatever the original allows.
 		if err := j.FS.Mkdir(dst, info.Mode().Perm()|0o700); err != nil {
 			return err
 		}
 		created = true
+		j.keep(dst)
 		return nil
 	})
 	if err != nil {
@@ -658,6 +729,7 @@ func (j *Job) renameDir(src, dst string) (moved bool, err error) {
 		return nil
 	})
 	if moved {
+		j.keep(dst)
 		j.Dirs++
 	}
 	return moved, err

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -63,20 +64,40 @@ func scan(t *testing.T, root string) leaves {
 // grow fills a directory with a random tree. Names come from a small set, so
 // that two trees made this way have many names in common. label goes into
 // the content of every file, which makes it say where it came from.
-func grow(t *testing.T, r *rand.Rand, dir, label string, depth int, links bool) {
+//
+// With links set, some entries are symbolic links, of the kinds that have
+// caused trouble: links that lead nowhere, links to a neighbour (which may be
+// a directory), and, if mirror names another tree, links to the entry that
+// has the same place in that tree.
+func grow(t *testing.T, r *rand.Rand, root, mirror, label string, depth int, links bool) {
 	t.Helper()
-	names := []string{"a", "b", "c", "d"}
+	growDir(t, r, root, root, mirror, label, depth, links)
+}
+
+func growDir(t *testing.T, r *rand.Rand, root, dir, mirror, label string, depth int, links bool) {
+	t.Helper()
+	all := []string{"a", "b", "c", "d"}
+	names := append([]string(nil), all...)
 	r.Shuffle(len(names), func(i, j int) { names[i], names[j] = names[j], names[i] })
 	for _, name := range names[:r.IntN(len(names)+1)] {
 		path := filepath.Join(dir, name)
-		switch roll := r.IntN(10); {
-		case roll < 4 && depth > 0:
+		switch roll := r.IntN(20); {
+		case roll < 8 && depth > 0:
 			if err := os.Mkdir(path, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			grow(t, r, path, label, depth-1, links)
-		case roll < 6 && links:
-			if err := os.Symlink(label+"-target-"+name, path); err != nil {
+			growDir(t, r, root, path, mirror, label, depth-1, links)
+		case roll < 10 && links:
+			if err := os.Symlink(label+"-nowhere-"+name, path); err != nil {
+				t.Fatal(err)
+			}
+		case roll < 12 && links:
+			if err := os.Symlink(all[r.IntN(len(all))], path); err != nil {
+				t.Fatal(err)
+			}
+		case roll < 14 && links && mirror != "":
+			rel, _ := filepath.Rel(root, path)
+			if err := os.Symlink(filepath.Join(mirror, rel), path); err != nil {
 				t.Fatal(err)
 			}
 		default:
@@ -143,21 +164,30 @@ func symlinksWork(t *testing.T) bool {
 
 func TestRandomCopiesAndMoves(t *testing.T) {
 	links := symlinksWork(t)
-	rounds := 400
+	rounds := 600
 	if testing.Short() {
-		rounds = 60
+		rounds = 80
+	}
+	// FSOPS_ROUNDS=20000 go test ./internal/fsops -run TestRandomCopiesAndMoves
+	if n, err := strconv.Atoi(os.Getenv("FSOPS_ROUNDS")); err == nil && n > 0 {
+		rounds = n
 	}
 	for seed := 1; seed <= rounds; seed++ {
 		r := rand.New(rand.NewPCG(uint64(seed), 99))
 		root := t.TempDir()
-		src, dst := filepath.Join(root, "src"), filepath.Join(root, "dst")
-		for _, dir := range []string{src, dst} {
+		// Two source trees, so that two sources can want the same name in
+		// the destination.
+		dst := filepath.Join(root, "dst")
+		sources := []string{filepath.Join(root, "one"), filepath.Join(root, "two")}
+		for _, dir := range append([]string{dst}, sources...) {
 			if err := os.Mkdir(dir, 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
-		grow(t, r, src, "src", 3, links)
-		grow(t, r, dst, "dst", 3, links)
+		grow(t, r, dst, "", "dst", 3, links)
+		for i, src := range sources {
+			grow(t, r, src, dst, fmt.Sprintf("src%d", i), 3, links)
+		}
 
 		op := Copying
 		if r.IntN(2) == 0 {
@@ -174,77 +204,86 @@ func TestRandomCopiesAndMoves(t *testing.T) {
 		}
 		j := &Job{Handler: h, FS: fsys, chunk: 16}
 
-		entries, err := os.ReadDir(src)
-		if err != nil {
-			t.Fatal(err)
+		var selected []string
+		for _, src := range sources {
+			entries, err := os.ReadDir(src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, e := range entries {
+				selected = append(selected, filepath.Join(src, e.Name()))
+			}
 		}
-		var sources []string
-		for _, e := range entries {
-			sources = append(sources, filepath.Join(src, e.Name()))
-		}
+		r.Shuffle(len(selected), func(i, k int) { selected[i], selected[k] = selected[k], selected[i] })
 
-		srcBefore, dstBefore := scan(t, src), scan(t, dst)
+		before := []leaves{scan(t, sources[0]), scan(t, sources[1])}
+		dstBefore := scan(t, dst)
+		var err error
 		if op == Moving {
-			err = j.Move(sources, dst)
+			err = j.Move(selected, dst)
 		} else {
-			err = j.Copy(sources, dst)
+			err = j.Copy(selected, dst)
 		}
-		srcAfter, dstAfter := scan(t, src), scan(t, dst)
+		after := []leaves{scan(t, sources[0]), scan(t, sources[1])}
+		dstAfter := scan(t, dst)
 
 		what := fmt.Sprintf("seed %d (%v, other disk %v, stop at %d)", seed, op, otherDisk, h.stopAt)
 		fail := func(format string, args ...any) {
 			t.Helper()
-			t.Errorf("%s: %s\n  src before: %v\n  dst before: %v\n  src after:  %v\n  dst after:  %v", what,
-				fmt.Sprintf(format, args...), show(srcBefore), show(dstBefore), show(srcAfter), show(dstAfter))
+			t.Errorf("%s: %s\n  one before: %v\n  two before: %v\n  dst before: %v\n  one after:  %v\n  two after:  %v\n  dst after:  %v",
+				what, fmt.Sprintf(format, args...), show(before[0]), show(before[1]), show(dstBefore),
+				show(after[0]), show(after[1]), show(dstAfter))
 		}
 
 		if err != nil && !errors.Is(err, ErrStopped) {
 			fail("the job returned %v", err)
 		}
-		// The only things that can go wrong here are a file and a directory
-		// with the same name.
+		// The things that can go wrong here: a file and a directory with one
+		// name, a link in the place of a directory, a link that would
+		// replace what it points to, and two sources for one name.
 		for _, failure := range h.failures {
-			if !errors.Is(failure, ErrIsDir) && !errors.Is(failure, ErrNotDir) {
+			if !errors.Is(failure, ErrIsDir) && !errors.Is(failure, ErrNotDir) &&
+				!errors.Is(failure, ErrSameFile) && !errors.Is(failure, ErrCollision) {
 				fail("unexpected failure: %v", failure)
 			}
 		}
-		for path := range dstAfter {
-			if strings.Contains(path, ".gocmd-") {
-				fail("a temporary file was left: %s", path)
-			}
-		}
-		for path := range srcAfter {
-			if strings.Contains(path, ".gocmd-") {
-				fail("a temporary file was left in the source: %s", path)
+		for _, tree := range append([]leaves{dstAfter}, after...) {
+			for path := range tree {
+				if strings.Contains(path, ".gocmd-") {
+					fail("a temporary file was left: %s", path)
+				}
 			}
 		}
 
-		// Nothing that was in the source is lost.
-		for path, was := range srcBefore {
-			stayed := srcAfter[path] == was
-			arrived := dstAfter[path] == was
-			switch {
-			case was == "D" && op == Copying && !stayed:
-				fail("the source directory %s is gone after a copy", path)
-			case was == "D":
-				// a directory that was moved may be in either place or both
-				if !stayed && !arrived {
-					// It may have been merged into a file's place? No: then it stays.
-					fail("the directory %s is in neither place", path)
+		// Nothing that was in a source is lost. A file holds where it came
+		// from, so "arrived" cannot be mistaken.
+		for i := range sources {
+			for path, was := range before[i] {
+				stayed := after[i][path] == was
+				// Two links can hold the same text. For a link it is enough
+				// that one like it is at the destination.
+				isLink := strings.HasPrefix(was, "L:")
+				arrived := dstAfter[path] == was && (isLink || dstBefore[path] != was)
+				switch {
+				case was == "D":
+					if op == Copying && !stayed {
+						fail("a source directory is gone after a copy: %s", path)
+					}
+				case op == Copying && !stayed:
+					fail("the source %s changed or is gone after a copy: now %q", path, after[i][path])
+				case op == Moving && !stayed && !arrived:
+					fail("%s is lost: it is neither where it was nor where it was to go", path)
+				case op == Moving && stayed && arrived && !isLink:
+					fail("%s was copied but not removed from its old place", path)
 				}
-			case op == Copying && !stayed:
-				fail("the source file %s changed or is gone after a copy: now %q", path, srcAfter[path])
-			case op == Moving && !stayed && !arrived:
-				fail("%s is lost: it is neither where it was nor where it was to go", path)
-			case op == Moving && stayed && arrived && dstBefore[path] != was:
-				fail("%s was copied but not removed from its old place", path)
-			case op == Moving && !stayed && srcAfter[path] != "":
-				fail("%s changed in the source: %q", path, srcAfter[path])
 			}
 		}
 
 		// Nothing that was in the destination is lost, except what the
 		// "user" agreed to have replaced, and that holds what replaced it.
+		fromASource := func(path, now string) bool {
+			return now != "" && now != "D" && (now == before[0][path] || now == before[1][path])
+		}
 		for path, was := range dstBefore {
 			now := dstAfter[path]
 			agreed := h.all || h.replaced[filepath.Join(dst, filepath.FromSlash(path))]
@@ -252,30 +291,44 @@ func TestRandomCopiesAndMoves(t *testing.T) {
 			case now == was:
 			case was == "D":
 				fail("the destination directory %s is gone or is no directory any more: %q", path, now)
-			case agreed && now == srcBefore[path] && now != "":
+			case agreed && fromASource(path, now):
 			default:
-				fail("the destination file %s was %q and is now %q, and nobody agreed to that", path, was, now)
+				fail("the destination %s was %q and is now %q, and nobody agreed to that", path, was, now)
 			}
 		}
-		// And nothing appears that did not come from the source.
+		// A file is never replaced by a link that points to it: that would
+		// be a link to itself, whoever agreed to what.
+		for path, was := range dstBefore {
+			own := "L:" + filepath.Join(dst, filepath.FromSlash(path))
+			if strings.HasPrefix(was, "F:") && dstAfter[path] == own {
+				fail("the destination file %s was replaced by a link to itself", path)
+			}
+		}
+		// And nothing appears that did not come from a source.
 		for path, now := range dstAfter {
-			if _, old := dstBefore[path]; !old && now != srcBefore[path] {
-				fail("%s appeared in the destination with %q, which is not what the source had: %q", path, now, srcBefore[path])
+			_, old := dstBefore[path]
+			isDir := now == "D" && (before[0][path] == "D" || before[1][path] == "D")
+			if !old && !isDir && !fromASource(path, now) {
+				fail("%s appeared in the destination with %q, which no source had there", path, now)
 			}
 		}
 
 		// What the job says it finished is finished.
 		for _, done := range j.Done {
+			i := 0
+			if strings.HasPrefix(done, sources[1]+string(filepath.Separator)) {
+				i = 1
+			}
 			name := filepath.Base(done)
-			for path, was := range srcBefore {
+			for path, was := range before[i] {
 				if path != name && !strings.HasPrefix(path, name+"/") {
 					continue
 				}
 				if dstAfter[path] != was {
-					fail("%s counts as done, but %s did not arrive: %q", name, path, dstAfter[path])
+					fail("%s counts as done, but %s did not arrive: %q", done, path, dstAfter[path])
 				}
-				if _, still := srcAfter[path]; op == Moving && still {
-					fail("%s counts as moved, but %s is still in the source", name, path)
+				if _, still := after[i][path]; op == Moving && still {
+					fail("%s counts as moved, but %s is still in the source", done, path)
 				}
 			}
 		}
@@ -308,8 +361,8 @@ func TestRandomDeletes(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		grow(t, r, victims, "v", 3, links)
-		grow(t, r, bystanders, "b", 2, false)
+		grow(t, r, victims, bystanders, "v", 3, links)
+		grow(t, r, bystanders, "", "b", 2, false)
 		// Links from the victims to the bystanders: deleting must not follow.
 		if links {
 			os.Symlink(bystanders, filepath.Join(victims, "to-bystanders"))

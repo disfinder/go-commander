@@ -1,4 +1,5 @@
 // Part of go-commander.
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package keyfile reads key files: plain-text configuration files made of
 // [groups] of key = value lines.

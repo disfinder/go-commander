@@ -1,4 +1,5 @@
 # Makefile for go-commander.
+# SPDX-License-Identifier: GPL-3.0-or-later
 #
 #   make               build gocmd for this machine
 #   make linux-arm64   build gocmd for aarch64 GNU/Linux, into dist/

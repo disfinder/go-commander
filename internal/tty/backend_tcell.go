@@ -1,4 +1,5 @@
 // Part of go-commander.
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 // The constraint below is tcell's own: it is the set of targets on which
 // tcell's terminal screen exists. Everywhere else backend_stub.go is used.

@@ -1,4 +1,5 @@
 // Part of go-commander.
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 // Command gocmd is a two-panel file manager for the terminal.
 package main

@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Smoke test: run the real gocmd binary in a real pseudo-terminal (tmux), press
 # keys, and check both what is on the screen and what happened to the files.
 # The unit tests use a screen that lives in memory; this is the check that the

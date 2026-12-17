@@ -1,4 +1,5 @@
 // Part of go-commander.
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package keys names the things the user can do in the file manager (actions)
 // and says which key does what (a Map).

@@ -1,4 +1,5 @@
 // Part of go-commander.
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package ui is the small toolkit the screens of go-commander are built from:
 // a display that stacks layers, dialogs, an input field and a progress box.

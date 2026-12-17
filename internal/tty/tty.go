@@ -1,4 +1,5 @@
 // Part of go-commander.
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package tty is the terminal as the rest of the program sees it: a grid of
 // character cells, a text cursor, and a queue of key presses and resizes.

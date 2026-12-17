@@ -1,4 +1,5 @@
 // Part of go-commander.
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package panel is one of the two file lists of the file manager: the
 // directory it shows, the cursor, the marks, and how it is drawn.

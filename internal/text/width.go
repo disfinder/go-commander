@@ -1,4 +1,5 @@
 // Part of go-commander.
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package text measures and lays out text for a terminal: how many columns a
 // string occupies, and how to cut or pad it to an exact number of columns.

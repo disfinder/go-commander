@@ -1,4 +1,5 @@
 // Part of go-commander.
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package theme holds the look of the user interface: the style of every kind
 // of text and the characters that frames are drawn with.

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
 # Runs when the repository is pushed to GitHub. It has never run: it was
 # written without a GitHub repository to try it on, so expect to adjust it.
 #

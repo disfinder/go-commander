@@ -1,4 +1,5 @@
 // Part of go-commander.
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 // This is the negation of the constraint in backend_tcell.go: the targets on
 // which tcell has no terminal screen (wasip1 today).

@@ -26,6 +26,9 @@ since the 1980s, so anyone who has used one will find their way around.
 The goal is one code base that builds for every operating system and CPU architecture that
 Go supports, with no C code.
 
+**Status:** version 0.1.0-dev. It has many tests but has had little use so far, and it is
+a program that moves and deletes files. Keep backups of what you point it at.
+
 ## What it does
 
 - Two panels side by side, each showing a directory: directories first, then files, by
@@ -151,8 +154,7 @@ these. `gocmd --help` lists the keys.
 android/amd64, android/arm, ios/amd64, ios/arm64) cannot be linked without the Android NDK
 or Xcode, so for those only the library packages are compiled.
 
-`.github/workflows/checks.yml` runs the same checks on Linux, macOS and Windows once the
-repository is on GitHub. It has not run yet.
+`.github/workflows/checks.yml` runs the same checks on GitHub, on Linux, macOS and Windows.
 
 ### What has run where
 
@@ -201,7 +203,9 @@ it ran on.
 
 ## Where the code comes from
 
-Everything in this repository was written for it. Two things should be known about how:
+All code in this repository was written for it, by Claude (an AI model made by Anthropic)
+working in Claude Code, at the direction of the repository's owner. This should be known
+about how:
 
 - Development began as an attempt to port Midnight Commander, working from its source
   code. That attempt was dropped before the first commit and none of it is in this
@@ -222,4 +226,22 @@ Everything in this repository was written for it. Two things should be known abo
 
 ## License
 
-No license has been chosen yet.
+Copyright (C) 2026 the go-commander authors.
+
+go-commander is free software: you can redistribute it and/or modify it under the terms of
+the GNU General Public License as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version.
+
+go-commander is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See the GNU General Public License for more details.
+
+The full text is in [LICENSE](LICENSE).
+
+This is also the license of Midnight Commander. Given how this program came about (see
+"Where the code comes from"), it is the license whose terms are right whichever way that
+history is looked at.
+
+The libraries `gocmd` is built with have licenses that go together with this one: tcell
+and encoding (Apache 2.0), displaywidth, uax29 and go-colorful (MIT), and the Go project's
+sys, term and text (BSD).

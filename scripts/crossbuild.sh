@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Cross-build gate: build go-commander for every target Go supports.
 #
 # usage: scripts/crossbuild.sh [packages...]      (default: ./...)

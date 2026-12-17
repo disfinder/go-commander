@@ -1,4 +1,5 @@
 // Part of go-commander.
+// SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package app is the program: it reads the command line, takes over the
 // terminal and runs the file manager.

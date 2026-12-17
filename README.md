@@ -126,16 +126,26 @@ name.
 
 ## Building
 
-    go build ./cmd/gocmd
+    make                  # build ./gocmd for this machine
     ./gocmd [directory [other directory]]
 
-Go 1.26 or newer is needed. `gocmd --help` lists the keys.
+    make linux-arm64      # build dist/gocmd-linux-arm64, for aarch64 GNU/Linux
+    make cross GOOS=freebsd GOARCH=amd64     # or for any other system Go has
+    make help             # the other targets
+
+Go 1.26 or newer is needed, and nothing else: no C compiler and no cross toolchain,
+whatever the target. The binaries in `dist/` do not depend on a C library, so the one for
+Linux runs on any distribution. Without `make`, `go build ./cmd/gocmd` does the first of
+these. `gocmd --help` lists the keys.
 
 ## Checks
 
     go test ./...             # unit tests and scripted runs of the whole program
     scripts/crossbuild.sh     # build for every Go target
     scripts/smoke.sh          # drive the real binary in tmux and check screen and files
+
+`make check`, `make every-target` and `make smoke` run them; `make check` also runs
+`gofmt` and `go vet`.
 
 `scripts/crossbuild.sh` builds all 47 targets of Go 1.26. Five of them (android/386,
 android/amd64, android/arm, ios/amd64, ios/arm64) cannot be linked without the Android NDK

@@ -586,6 +586,9 @@ func (j *Job) dir(op Op, src, dst string, info fs.FileInfo) error {
 		case err == nil:
 			return ErrNotDir
 		}
+		if _, err := j.FS.Lstat(dst); err == nil {
+			return ErrNotDir // a link that leads nowhere
+		}
 		// For now the owner may write, whatever the original allows.
 		if err := j.FS.Mkdir(dst, info.Mode().Perm()|0o700); err != nil {
 			return err

@@ -221,3 +221,53 @@ func TestBackendReportsALostTerminal(t *testing.T) {
 		t.Fatalf("the program still waits for a key from a terminal that is gone")
 	}
 }
+
+// pollWithin calls PollEvent and fails the test if the call takes too long.
+func pollWithin(t *testing.T, scr Screen, block bool, what string) Event {
+	t.Helper()
+	done := make(chan Event, 1)
+	go func() { done <- scr.PollEvent(block) }()
+	select {
+	case ev := <-done:
+		return ev
+	case <-time.After(2 * time.Second):
+		t.Fatalf("%s: the program waits for a key from a terminal that is gone", what)
+		return nil
+	}
+}
+
+// A terminal that is gone stays gone. The first to learn of it may have been
+// a dialog, or work that only looked whether a key had been pressed. Whoever
+// waits for a key after that must be told as well: the terminal library says
+// it only once.
+func TestBackendALostTerminalStaysLost(t *testing.T) {
+	for _, waited := range []bool{true, false} {
+		_, scr := newMockBackend(t, 20, 5)
+		for len(scr.s.EventQ()) > 0 { // the size of the terminal, announced at the start
+			scr.PollEvent(false)
+		}
+		scr.s.EventQ() <- tcell.NewEventError(errors.New("input/output error"))
+		if ev := pollWithin(t, scr, waited, "the first to ask"); ev != nil {
+			t.Fatalf("waited %v: the first to ask got %#v, want nil", waited, ev)
+		}
+		for _, block := range []bool{false, true} {
+			if ev := pollWithin(t, scr, block, "asked again"); ev != nil {
+				t.Errorf("waited %v: asked again (block %v), got %#v, want nil", waited, block, ev)
+			}
+		}
+	}
+}
+
+// After Fini there is no terminal to wait at either.
+func TestBackendNoKeysAfterFini(t *testing.T) {
+	_, scr := newMockBackend(t, 20, 5)
+	for len(scr.s.EventQ()) > 0 { // the size of the terminal, announced at the start
+		scr.PollEvent(false)
+	}
+	scr.Fini()
+	for _, block := range []bool{true, false, true} {
+		if ev := pollWithin(t, scr, block, "after Fini"); ev != nil {
+			t.Errorf("after Fini (block %v): got %#v, want nil", block, ev)
+		}
+	}
+}

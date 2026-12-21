@@ -99,13 +99,16 @@ func (m *manager) edit() {
 // be started. kind and variable are for the message if none can.
 func (m *manager) hand(kind, variable string, programs []program, file string, pause bool) {
 	scr := m.disp.Screen
+
+	// Ctrl-C is for the program that has the terminal now, not for us. The
+	// keys send signals for as long as the terminal is not raw, so this
+	// holds from before it is handed over until it has been taken back.
+	m.life.lent.Store(true)
 	if err := scr.Suspend(); err != nil {
+		m.life.lent.Store(false)
 		ui.Message(m.disp, true, "Cannot run the "+kind, "The terminal could not be handed over.", err.Error())
 		return
 	}
-
-	// Ctrl-C is for the program that has the terminal now, not for us.
-	m.life.lent.Store(true)
 	var tried program
 	var err error
 	for _, tried = range programs {
@@ -118,9 +121,9 @@ func (m *manager) hand(kind, variable string, programs []program, file string, p
 			break
 		}
 	}
+	resumeErr := scr.Resume()
 	m.life.lent.Store(false)
-
-	if resumeErr := scr.Resume(); resumeErr != nil {
+	if resumeErr != nil {
 		// Without a terminal there is nothing left to do but end.
 		m.lost, m.quit = resumeErr, true
 		return

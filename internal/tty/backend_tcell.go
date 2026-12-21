@@ -22,6 +22,7 @@ type tcellScreen struct {
 	colors int
 	esc    escPrefix
 	more   []Key // what is left of a key event that held several code points
+	gone   bool  // the terminal is gone: no event will ever come again
 }
 
 // Open takes over the terminal the program runs on.
@@ -104,9 +105,16 @@ func (t *tcellScreen) Fini() { t.s.Fini() }
 
 // PollEvent implements Screen. Keys pass through the Escape-prefix handling,
 // so a lone Escape is delivered only after its waiting time.
+//
+// Once the terminal is gone, every call says so. tcell reports it a single
+// time, and the one who is told is not always the one who can act on it: it
+// may be a dialog, or work that only looks whether a key has been pressed.
 func (t *tcellScreen) PollEvent(block bool) Event {
 	q := t.s.EventQ()
 	for {
+		if t.gone {
+			return nil
+		}
 		if len(t.more) > 0 {
 			k := t.more[0]
 			t.more = t.more[1:]
@@ -138,7 +146,8 @@ func (t *tcellScreen) PollEvent(block bool) Event {
 			ev, open = <-q
 		}
 		if !open {
-			return nil // the terminal is gone
+			t.gone = true
+			continue
 		}
 
 		switch ev := ev.(type) {
@@ -170,7 +179,7 @@ func (t *tcellScreen) PollEvent(block bool) Event {
 		case *tcell.EventError:
 			// Reading from the terminal failed: it is gone. No key will
 			// ever come, and the queue is not closed to say so.
-			return nil
+			t.gone = true
 		}
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"sync/atomic"
+	"time"
 
 	"github.com/disfinder/go-commander/internal/tty"
 )
@@ -24,6 +25,12 @@ type lifeline struct {
 	lent atomic.Bool
 }
 
+// finiLimit is how long the program waits for the terminal to be given back
+// when it has to end. A terminal that takes no more output (a frozen window,
+// a link that has stalled) would otherwise keep a killed program alive, and
+// keep a panic from ever being seen.
+var finiLimit = 2 * time.Second
+
 // watchSignals starts to watch for the signals that end the program. When
 // one comes, the screen is given back and exit is called with the exit code
 // that a shell expects after that signal.
@@ -39,13 +46,30 @@ func watchSignals(scr tty.Screen, exit func(code int)) *lifeline {
 				if l.lent.Load() && fromKeyboard(sig) {
 					continue
 				}
-				scr.Fini()
+				giveBack(scr)
 				exit(exitCode(sig))
 				return
 			}
 		}
 	}()
 	return l
+}
+
+// giveBack gives the terminal back, and reports whether that was done within
+// finiLimit. If it was not, the attempt is left to itself: the program is
+// about to end, and has waited as long as is reasonable.
+func giveBack(scr tty.Screen) bool {
+	done := make(chan struct{})
+	go func() {
+		scr.Fini()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(finiLimit):
+		return false
+	}
 }
 
 // stop ends the watching.

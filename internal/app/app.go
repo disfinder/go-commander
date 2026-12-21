@@ -213,7 +213,13 @@ func Main(args []string, sys System) int {
 	// From here on the terminal is ours, and must be given back whatever
 	// happens: when the user quits, when the program is killed, and when it
 	// has a bug. After a panic the terminal comes first, or nobody could
-	// read what the panic says.
+	// read what the panic says; but a terminal that cannot be given back
+	// must not keep the panic from coming out.
+	//
+	// The signals are watched until the terminal is back. Giving it back
+	// takes a moment, and a signal that came in that moment and found nobody
+	// watching would end the program with the terminal as the program keeps
+	// it.
 	life := watchSignals(scr, sys.exit)
 	m := &manager{
 		sys:    &sys,
@@ -225,15 +231,15 @@ func Main(args []string, sys System) int {
 	func() {
 		defer func() {
 			if bug := recover(); bug != nil {
+				giveBack(scr)
 				life.stop()
-				scr.Fini()
 				panic(bug)
 			}
 		}()
 		m.run()
 	}()
-	life.stop()
 	scr.Fini()
+	life.stop()
 
 	if m.lost != nil {
 		return fail("the terminal could not be taken back: %v", m.lost)

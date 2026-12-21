@@ -45,7 +45,8 @@ type Screen interface {
 
 	// PollEvent returns the next input event. With block false it returns
 	// nil at once when nothing is pending. With block true it returns nil
-	// only when the terminal is gone.
+	// only when the terminal is gone, and a terminal that is gone stays
+	// gone: from then on every call returns nil at once.
 	PollEvent(block bool) Event
 
 	// Suspend hands the terminal back (normal screen, line input) so that a

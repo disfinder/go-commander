@@ -956,6 +956,62 @@ func TestProgramThatCannotBeRun(t *testing.T) {
 	}
 }
 
+// unwilling is a screen whose terminal cannot be handed over, or cannot be
+// taken back.
+type unwilling struct {
+	*tty.MemScreen
+	suspend, resume error
+}
+
+func (u unwilling) Suspend() error {
+	if u.suspend != nil {
+		return u.suspend
+	}
+	return u.MemScreen.Suspend()
+}
+
+func (u unwilling) Resume() error {
+	if u.resume != nil {
+		return u.resume
+	}
+	return u.MemScreen.Resume()
+}
+
+func TestTerminalThatCannotBeHandedOver(t *testing.T) {
+	w := newWorld(t, 80, 14)
+	sys := w.system()
+	sys.Open = func() (tty.Screen, error) {
+		return unwilling{MemScreen: w.scr, suspend: errors.New("the terminal says no")}, nil
+	}
+	w.scr.Script().Key(kDown, kDown, tty.F(3)).Snap("refused").Key(kEnter, kQuit)
+	if code := Main([]string{Name, w.left, w.right}, sys); code != 0 {
+		t.Errorf("exit code %d", code)
+	}
+	contains(t, w.snap("refused"), "╭ Cannot run the viewer ─", "The terminal could not be handed over.", "the terminal says no")
+	if len(w.ran) != 0 {
+		t.Errorf("ran %q although the terminal could not be handed over", w.ran)
+	}
+}
+
+// Without its terminal the program can only end, and say why.
+func TestTerminalThatCannotBeTakenBack(t *testing.T) {
+	w := newWorld(t, 80, 14)
+	sys := w.system()
+	sys.Open = func() (tty.Screen, error) {
+		return unwilling{MemScreen: w.scr, resume: errors.New("the terminal is gone")}, nil
+	}
+	w.scr.Script().Key(kDown, kDown, tty.F(4))
+	if code := Main([]string{Name, w.left, w.right}, sys); code != 1 {
+		t.Errorf("exit code %d, want 1", code)
+	}
+	if got := w.stderr.String(); !strings.Contains(got, "the terminal could not be taken back: the terminal is gone") {
+		t.Errorf("stderr %q", got)
+	}
+	if len(w.ran) != 1 || w.scr.Finis != 1 {
+		t.Errorf("ran %d programs, gave the terminal back %d times; want 1 and 1", len(w.ran), w.scr.Finis)
+	}
+}
+
 func TestEditShowsWhatTheEditorDid(t *testing.T) {
 	unixPictures(t)
 	w := newWorld(t, 80, 12)

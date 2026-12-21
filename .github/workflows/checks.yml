@@ -27,6 +27,45 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test ./...
+      # Once more on a file system that gives a file another number every
+      # time it is asked: copy, move and delete must not depend on those.
+      - run: go test ./internal/fsops
+        if: runner.os != 'Windows'
+        env:
+          FSOPS_FORGETFUL: 1
+      # Not every test can run everywhere. This says which did not, and why.
+      - name: What was skipped here
+        shell: bash
+        run: go test -v ./... 2>&1 | grep -B1 -e '^--- SKIP' | grep -v -e '^--$' || true
+
+  fat:
+    # FAT is what memory sticks have: no permissions, no links, one name for
+    # "Readme" and "README", and file numbers that Linux makes up as it goes.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Make a FAT volume
+        run: |
+          sudo apt-get update && sudo apt-get install -y dosfstools
+          truncate -s 128M "$RUNNER_TEMP/fat.img"
+          mkfs.vfat -F 32 "$RUNNER_TEMP/fat.img"
+          sudo mkdir -p /mnt/fat
+          sudo mount -o loop,utf8=1,iocharset=iso8859-1,uid=$(id -u),gid=$(id -g) "$RUNNER_TEMP/fat.img" /mnt/fat
+          mkdir /mnt/fat/tmp
+          # If this mount told capitals apart, the tests that this job is
+          # for would skip themselves, and it would pass having shown nothing.
+          touch /mnt/fat/tmp/Probe && test -e /mnt/fat/tmp/probe && rm /mnt/fat/tmp/Probe
+      - name: Copy, move and delete on it
+        run: |
+          go test -c -o "$RUNNER_TEMP/fsops.test" ./internal/fsops
+          cd "$RUNNER_TEMP"
+          TMPDIR=/mnt/fat/tmp ./fsops.test -test.count=1
+          TMPDIR=/mnt/fat/tmp FSOPS_FORGETFUL=1 ./fsops.test -test.count=1
+      - name: What was skipped here
+        run: cd "$RUNNER_TEMP" && TMPDIR=/mnt/fat/tmp ./fsops.test -test.count=1 -test.v 2>&1 | grep -B1 -e '^--- SKIP' | grep -v -e '^--$' || true
 
   every-target:
     runs-on: ubuntu-latest

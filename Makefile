@@ -48,6 +48,7 @@ check: ## formatting, go vet and the tests
 	@unformatted=$$(gofmt -l .); [ -z "$$unformatted" ] || { echo "not formatted the way gofmt does it:"; echo "$$unformatted"; exit 1; }
 	$(GO) vet ./...
 	$(GO) test ./...
+	FSOPS_FORGETFUL=1 $(GO) test ./internal/fsops
 
 smoke: ## drive the real program in tmux and check screen and files
 	sh scripts/smoke.sh

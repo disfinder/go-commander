@@ -78,7 +78,8 @@ dialog without doing anything.
 - What a copy or move has itself just put in place is never replaced, whatever you
   answered. If two of the files you selected come to the same name in the destination
   (on a disk that takes `Makefile` and `makefile` for one name, say), the second is
-  reported and stays where it was.
+  reported and stays where it was. The job knows its own files by the number the system
+  gives each file and, because not every disk has numbers that last, by their names too.
 - A copy keeps the permissions and the modification time of the original. It does not
   keep owners, extended attributes or hard links.
 - A symbolic link is copied as a link, and deleting a link deletes only the link. Links
@@ -91,10 +92,13 @@ dialog without doing anything.
 - Delete asks first, and says so when a directory goes with everything in it. The panels
   show the directory as it was last read (Ctrl-R reads it again). If what you are about
   to delete has changed on the disk since, nothing is deleted: the list is read again and
-  you are asked to look again.
+  you are asked to look again. And each file is looked at once more the moment before it
+  is deleted: a file that has become a directory while the question was on the screen is
+  left alone and reported, and so is a directory that is one no longer.
 - In the destination you type, a name on its own is a name in the directory you are in
   (so F6 and a new name renames), `~` is your home directory, and a path that ends in a
-  separator is a directory, which is created if it is missing.
+  separator is a directory, which is created if it is missing. A new name may be the old
+  one in other capitals, also on a disk where that is the same name.
 
 ### Viewer and editor
 
@@ -107,6 +111,10 @@ program whose path has a blank in it can be quoted:
 Without them F3 runs `less` (or `more`) and F4 runs `vi`. A viewer that only prints the
 file and ends would have its output wiped off at once, so after one that ends within a
 quarter of a second you are asked to press Enter.
+
+What you type right after F3 or F4, before the other program is up, is left for that
+program. A key that `gocmd` had already read by then is dropped: it is not acted on when
+the other program ends.
 
 ### Skins and keymaps of Midnight Commander
 
@@ -159,30 +167,52 @@ these. `gocmd --help` lists the keys.
     scripts/smoke.sh          # drive the real binary in tmux and check screen and files
 
 `make check`, `make every-target` and `make smoke` run them; `make check` also runs
-`gofmt` and `go vet`.
+`gofmt` and `go vet`, and runs the tests of copy, move and delete a second time with
+`FSOPS_FORGETFUL=1`: on a file system that gives a file another number every time it is
+asked, to see that nothing depends on those numbers alone.
 
 `scripts/crossbuild.sh` builds all 47 targets of Go 1.26. Five of them (android/386,
 android/amd64, android/arm, ios/amd64, ios/arm64) cannot be linked without the Android NDK
 or Xcode, so for those only the library packages are compiled.
 
-`.github/workflows/checks.yml` runs the same checks on GitHub, on Linux, macOS and Windows.
+`.github/workflows/checks.yml` runs the same checks on GitHub, on Linux, macOS and Windows,
+on every push.
 
 ### What has run where
 
 | System | What was run |
 |---|---|
 | macOS (arm64) | all tests, the smoke test, and the program by hand |
-| Linux (arm64, in a container) | all tests and the smoke test |
+| Linux (arm64 in a container, amd64 on GitHub) | all tests and the smoke test |
+| A FAT volume under Linux (the same two places) | the tests of copy, move and delete |
+| Windows (amd64 on GitHub) | all tests; the program itself has not been started in a Windows console |
 | js/wasm (under Node.js) | all tests; the program itself needs a terminal, which a browser tab is not |
-| Windows, the BSDs, Plan 9, the other 40 targets | nothing: they compile, and that is all that is known |
+| The BSDs, Plan 9 and the other targets | nothing: they compile, and that is all that is known |
+
+The tests drive the whole program, but on a screen that lives in memory. What they cannot
+show is how the program gets on with a real terminal. That is what the smoke test is for,
+and it runs on macOS and Linux only.
 
 On macOS `gocmd` reads the keyboard through a terminal device of its own, because the one
 in the terminal library can lose the first key typed into a viewer or editor there. The
 other systems use the library's device.
 
+### Memory sticks (FAT and exFAT)
+
+These file systems keep no permissions and no links, and take `Readme` and `README` for
+one name. Under Linux a file on them has not even a number that lasts. That is why the
+tests of copy, move and delete also run on a FAT volume.
+
+- A copy to such a disk loses its permissions, and that is not reported. A link cannot be
+  put there, and that is.
+- On macOS the system keeps what such a disk has no place for in a second file, named
+  `._name`, next to each file. To `gocmd` these are files like any other: it lists them
+  with the hidden files, and copies and deletes them as it finds them. On a Mac the tests
+  have not been run on such a disk, beyond a few by hand, because of these extra files.
+
 ## What is not there
 
-- The program has run on macOS and Linux only (see the table above).
+- The program has been used on macOS and Linux only (see the table above).
 - Text that is pasted into a dialog is typed in key by key; a line break in it presses
   Enter.
 - No menus, no command line, no mouse, no built-in viewer or editor, no archives, no
@@ -191,8 +221,8 @@ other systems use the library's device.
 
 ### Windows
 
-Windows has had no testing at all. The code for it compiles, and what follows was written
-from documentation, not from trying it:
+The tests pass on Windows, on GitHub's machines. Nobody has yet used the program in a
+Windows console, so how it draws there and how it reads the keyboard is not known.
 
 - There is no way yet to change to another drive from inside the program; start it with
   the directories you want.
@@ -200,9 +230,11 @@ from documentation, not from trying it:
   (a drive letter without a full path) is refused.
 - Files whose names end in a dot or a blank are refused for copy, move and delete, because
   Windows would act on the file that has the name without that ending.
-- Known gaps: a junction is listed as a special file and cannot be entered or copied; a
-  relative link to a directory that is copied before its target may come out as a link to
-  a file; replacing a read-only file fails after you have agreed to it.
+- A file with a long name has a second, short one there (`LONGFI~1.TXT`). The two are
+  known to be one file, by the number Windows gives it.
+- Two gaps that are known from reading and were never tried: a junction is listed as a
+  special file and cannot be entered or copied, and a relative link to a directory that is
+  copied before its target may come out as a link to a file.
 
 ### If you test it yourself
 

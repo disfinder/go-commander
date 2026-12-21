@@ -185,13 +185,18 @@ on every push.
 | macOS (arm64) | all tests, the smoke test, and the program by hand |
 | Linux (arm64 in a container, amd64 on GitHub) | all tests and the smoke test |
 | A FAT volume under Linux (the same two places) | the tests of copy, move and delete |
-| Windows (amd64 on GitHub) | all tests; the program itself has not been started in a Windows console |
+| Windows (amd64 on GitHub) | all tests, but for the few that need Unix permissions or a shell; the program itself has not been started in a Windows console |
 | js/wasm (under Node.js) | all tests; the program itself needs a terminal, which a browser tab is not |
 | The BSDs, Plan 9 and the other targets | nothing: they compile, and that is all that is known |
 
 The tests drive the whole program, but on a screen that lives in memory. What they cannot
 show is how the program gets on with a real terminal. That is what the smoke test is for,
 and it runs on macOS and Linux only.
+
+No system can run every test: one that keeps no permissions cannot try what happens to a
+file that must not be read, and one that tells `Readme` from `README` cannot try what
+happens where the two are one name. The checks on GitHub list, for each system, the
+tests that were skipped and why.
 
 On macOS `gocmd` reads the keyboard through a terminal device of its own, because the one
 in the terminal library can lose the first key typed into a viewer or editor there. The
@@ -222,7 +227,8 @@ tests of copy, move and delete also run on a FAT volume.
 
 ### Windows
 
-The tests pass on Windows, on GitHub's machines. Nobody has yet used the program in a
+The tests pass on Windows, on GitHub's machines, and they include the scripted runs of
+the whole program: copy, move, delete and the rest. Nobody has yet used the program in a
 Windows console, so how it draws there and how it reads the keyboard is not known.
 
 - There is no way yet to change to another drive from inside the program; start it with

@@ -144,19 +144,29 @@ func TestMacTTYDrainLeavesNoReadWaiting(t *testing.T) {
 	keyboard, terminal := openPTY(t)
 	tt := startTTY(t, terminal)
 
-	done := readInBackground(tt)
-	time.Sleep(50 * time.Millisecond) // let it get into the kernel
-	began := time.Now()
-	drain(t, tt)
-	// Whoever waits for the viewer to come up waits for this.
-	if took := time.Since(began); took > 50*time.Millisecond {
-		t.Errorf("Drain took %v", took)
+	// Whoever waits for the viewer to come up waits for Drain, so it must
+	// be quick: it must not wait for a read to give up by itself. It is
+	// tried three times and the quickest counts, because a busy machine can
+	// hold up any one try.
+	quickest := time.Hour
+	for range 3 {
+		if err := tt.Start(); err != nil { // lets it read again
+			t.Fatal(err)
+		}
+		done := readInBackground(tt)
+		time.Sleep(50 * time.Millisecond) // let it get into the kernel
+		began := time.Now()
+		drain(t, tt)
+		quickest = min(quickest, time.Since(began))
+		if r := within(t, time.Second, done, "after Drain"); r.data != "" || r.err != nil {
+			t.Errorf("the read that was waiting came back with %q, %v; want nothing", r.data, r.err)
+		}
 	}
-	if r := within(t, 100*time.Millisecond, done, "after Drain"); r.data != "" || r.err != nil {
-		t.Errorf("the read that was waiting came back with %q, %v; want nothing", r.data, r.err)
+	if quickest > 30*time.Millisecond {
+		t.Errorf("Drain took %v at best", quickest)
 	}
 	// A read that starts now does not touch the terminal at all.
-	if r := within(t, 50*time.Millisecond, readInBackground(tt), "a read after Drain"); r.data != "" || r.err != nil {
+	if r := within(t, time.Second, readInBackground(tt), "a read after Drain"); r.data != "" || r.err != nil {
 		t.Errorf("a read after Drain gave %q, %v", r.data, r.err)
 	}
 	if err := tt.Stop(); err != nil {

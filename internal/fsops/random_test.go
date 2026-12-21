@@ -385,7 +385,7 @@ func TestRandomDeletes(t *testing.T) {
 			h.stopAt = 1 + r.IntN(6)
 		}
 		j := &Job{Handler: h}
-		err := j.Delete(chosen)
+		err := j.Delete(asListed(chosen...))
 		after := scan(t, root)
 
 		what := fmt.Sprintf("seed %d (stop at %d)", seed, h.stopAt)

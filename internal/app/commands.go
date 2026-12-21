@@ -134,13 +134,13 @@ func (m *manager) delete() {
 	if len(selected) == 0 {
 		return
 	}
-	var paths []string
+	// A link to a directory is deleted as a link; nothing in the directory
+	// is touched. So what counts is what the entry itself is.
+	var targets []fsops.Target
 	directories := 0
 	for _, e := range selected {
-		paths = append(paths, p.Path(e))
-		// A link to a directory is deleted as a link; nothing in the
-		// directory is touched.
-		if e.Dir && e.Mode&fs.ModeSymlink == 0 {
+		targets = append(targets, fsops.Target{Path: p.Path(e), Dir: e.Mode.IsDir()})
+		if e.Mode.IsDir() {
 			directories++
 		}
 	}
@@ -150,9 +150,18 @@ func (m *manager) delete() {
 	// "delete this file?" would be answered for a whole tree. So when the
 	// disk no longer has what the list shows, nothing is deleted: the list
 	// is brought up to date and the user looks again.
-	for i, e := range selected {
-		now, err := os.Lstat(paths[i])
-		if err != nil || now.IsDir() != e.Mode.IsDir() {
+	//
+	// This look is for the user's sake, who is spared a question about
+	// something that is not there. It is not what keeps a tree safe: the
+	// job is told what the list showed, and looks at every file once more
+	// the moment before it deletes it. A file that cannot be examined at
+	// all has not changed; the job will say what is wrong with it.
+	for _, target := range targets {
+		if fsops.Reachable(target.Path) != nil {
+			continue // asking for this name finds another file, or none
+		}
+		now, err := os.Lstat(target.Path)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && now.IsDir() != target.Dir {
 			m.reload()
 			ui.Message(m.disp, false, "Not deleted",
 				"The files have changed since the list was read.",
@@ -170,7 +179,7 @@ func (m *manager) delete() {
 	if !ui.Confirm(m.disp, "Delete", question, "Delete") {
 		return
 	}
-	job := m.work(fsops.Deleting, func(job *fsops.Job) { job.Delete(paths) })
+	job := m.work(fsops.Deleting, func(job *fsops.Job) { job.Delete(targets) })
 	m.finish(p, job)
 }
 

@@ -150,13 +150,15 @@ var (
 	ErrStopped = errors.New("stopped")
 
 	// The following are reported to the Handler, inside an *Error.
-	ErrSameFile   = errors.New("source and destination are the same file")
-	ErrIntoItself = errors.New("a directory cannot be put into itself")
-	ErrIsDir      = errors.New("a directory with that name is in the way")
-	ErrNotDir     = errors.New("a file with that name is in the way")
-	ErrSpecial    = errors.New("neither a file nor a directory nor a link")
-	ErrCollision  = errors.New("another file of this job has taken that name")
-	ErrUnsafeName = errors.New("this system cannot tell a name that ends in a dot or a blank from the name without it")
+	ErrSameFile    = errors.New("source and destination are the same file")
+	ErrIntoItself  = errors.New("a directory cannot be put into itself")
+	ErrIsDir       = errors.New("a directory with that name is in the way")
+	ErrNotDir      = errors.New("a file with that name is in the way")
+	ErrSpecial     = errors.New("neither a file nor a directory nor a link")
+	ErrCollision   = errors.New("another file of this job has taken that name")
+	ErrUnsafeName  = errors.New("this system cannot tell a name that ends in a dot or a blank from the name without it")
+	ErrBecameDir   = errors.New("it has become a directory since the list was read")
+	ErrNoLongerDir = errors.New("it is no longer the directory it was when the list was read")
 )
 
 // errSkipped says that an item was left out and the job goes on.
@@ -195,6 +197,16 @@ func unsafeName(name string) bool {
 	return strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ")
 }
 
+// Reachable returns nil if the system acts on the very file that path names,
+// and ErrUnsafeName if it would act on another: on Windows, for a name that
+// ends in a dot or a blank.
+func Reachable(path string) error {
+	if runtime.GOOS == "windows" && unsafeName(filepath.Base(path)) {
+		return ErrUnsafeName
+	}
+	return nil
+}
+
 // reachable checks that the file at path is the one the system will act on.
 func (j *Job) reachable(path string) error {
 	if j.dropsEndings && unsafeName(filepath.Base(path)) {
@@ -224,13 +236,26 @@ func (j *Job) Move(sources []string, dest string) error {
 	return j.transfer(Moving, sources, dest)
 }
 
-// Delete deletes the paths, directories with everything in them.
-func (j *Job) Delete(paths []string) error {
+// Target is something to delete: a path, and what the user saw there when
+// agreeing to its deletion.
+type Target struct {
+	Path string
+	Dir  bool // a directory, not a link to one: deleted with everything in it
+}
+
+// Delete deletes the targets, directories with everything in them.
+//
+// Time passes between the user's look at a list and the deletion, and what
+// has a name can change meanwhile. Whoever agreed to delete a file has not
+// agreed to delete a tree. So a target is deleted only if it still is what
+// it was, a directory or not; otherwise it is reported as a failure, with
+// ErrBecameDir or ErrNoLongerDir, and left alone.
+func (j *Job) Delete(targets []Target) error {
 	j.init()
-	for _, path := range paths {
-		switch err := j.remove(path); {
+	for _, target := range targets {
+		switch err := j.remove(target.Path, &target); {
 		case err == nil:
-			j.Done = append(j.Done, path)
+			j.Done = append(j.Done, target.Path)
 		case err != errSkipped:
 			return err
 		}
@@ -238,9 +263,17 @@ func (j *Job) Delete(paths []string) error {
 	return nil
 }
 
+// quirk, if it is not nil, is put around the file system of every job. It is
+// nil except in tests, which use it to run all jobs on a file system that
+// behaves in some odd way.
+var quirk func(FS) FS
+
 func (j *Job) init() {
 	if j.FS == nil {
 		j.FS = OS{}
+	}
+	if quirk != nil {
+		j.FS = quirk(j.FS)
 	}
 	if runtime.GOOS == "windows" {
 		j.dropsEndings = true
@@ -335,6 +368,57 @@ func (j *Job) sameButForCase(src, dst string) bool {
 	return errA == nil && errB == nil && j.FS.SameFile(a, b)
 }
 
+// respell gives a file the name dst, which is another spelling of its name
+// src: to the file system both are names of this one file.
+//
+// Renaming does that, on most systems. Linux does nothing when a file on a
+// FAT volume is renamed to another spelling of its name, and reports that
+// as done: a file renamed to itself needs no work. So the directory is asked
+// afterwards which spelling it holds, and if it is not the new one, the file
+// goes there by way of a third name.
+func (j *Job) respell(src, dst string) error {
+	if err := j.FS.Rename(src, dst); err != nil {
+		return err
+	}
+	if j.spelled(dst) {
+		return nil
+	}
+	// Should the program be killed between the two steps, the file is left
+	// under the third name. So that is one the user can find: not hidden,
+	// and next to the old one.
+	third := src + tempName()
+	err := j.FS.Rename(src, third)
+	if err != nil {
+		// The name may be too long to have anything added to it.
+		third = filepath.Join(filepath.Dir(src), tempName())
+		err = j.FS.Rename(src, third)
+	}
+	if err != nil {
+		return err
+	}
+	if err := j.FS.Rename(third, dst); err != nil {
+		j.FS.Rename(third, src) // back to the name it had
+		return err
+	}
+	return nil
+}
+
+// spelled reports whether the directory lists the last element of path as
+// it is written here. If the directory cannot be read, the answer is yes:
+// there is no reason to think otherwise.
+func (j *Job) spelled(path string) bool {
+	entries, err := j.FS.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return true
+	}
+	for _, e := range entries {
+		if e.Name() == filepath.Base(path) {
+			return true
+		}
+	}
+	return false
+}
+
 // top copies or moves one of the sources the job was given.
 func (j *Job) top(op Op, src, dst string) error {
 	info, err := j.enter(op, src, dst)
@@ -343,7 +427,7 @@ func (j *Job) top(op Op, src, dst string) error {
 	}
 
 	if op == Moving && j.sameButForCase(src, dst) {
-		err := j.attempt(op.String(), src, func() error { return j.FS.Rename(src, dst) })
+		err := j.attempt(op.String(), src, func() error { return j.respell(src, dst) })
 		if err == nil {
 			j.count(info)
 			j.keep(dst)
@@ -797,8 +881,10 @@ func (j *Job) renameDir(src, dst string) (moved bool, err error) {
 	return moved, err
 }
 
-// remove deletes a file, a link, or a directory with everything in it.
-func (j *Job) remove(path string) error {
+// remove deletes a file, a link, or a directory with everything in it. For
+// a path the user chose, listed says what it was then; for what is found
+// inside a directory, listed is nil.
+func (j *Job) remove(path string, listed *Target) error {
 	if j.Handler.Interrupted() {
 		return ErrStopped
 	}
@@ -810,10 +896,17 @@ func (j *Job) remove(path string) error {
 			return err
 		}
 		info, err = j.FS.Lstat(path)
-		if errors.Is(err, fs.ErrNotExist) {
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
 			return nil // gone already
+		case err != nil:
+			return err
+		case listed != nil && info.IsDir() && !listed.Dir:
+			return ErrBecameDir
+		case listed != nil && !info.IsDir() && listed.Dir:
+			return ErrNoLongerDir
 		}
-		return err
+		return nil
 	})
 	if err != nil || info == nil {
 		return err
@@ -832,7 +925,7 @@ func (j *Job) remove(path string) error {
 		}
 		complete := true
 		for _, e := range entries {
-			switch err := j.remove(filepath.Join(path, e.Name())); {
+			switch err := j.remove(filepath.Join(path, e.Name()), nil); {
 			case err == errSkipped:
 				complete = false
 			case err != nil:

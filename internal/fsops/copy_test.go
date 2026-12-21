@@ -12,11 +12,30 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"sync"
 	"testing"
 )
 
-// noPermissions reports whether the test can make a file unreadable.
-func noPermissions() bool { return runtime.GOOS == "windows" || os.Getuid() == 0 }
+// keepsModes reports whether the file system the tests work on keeps the
+// permissions that a file is given. Windows keeps one of them, and FAT, the
+// file system of memory sticks, has no place for any.
+var keepsModes = sync.OnceValue(func() bool {
+	f, err := os.CreateTemp("", "modes")
+	if err != nil {
+		return false
+	}
+	defer os.Remove(f.Name())
+	f.Close()
+	if os.Chmod(f.Name(), 0o640) != nil {
+		return false
+	}
+	info, err := os.Stat(f.Name())
+	return err == nil && info.Mode().Perm() == 0o640
+})
+
+// noPermissions reports whether permissions are of no use to a test that
+// wants to make a file unreadable.
+func noPermissions() bool { return !keepsModes() || os.Getuid() == 0 }
 
 func TestCopyFileIntoDirectory(t *testing.T) {
 	root := t.TempDir()
@@ -39,7 +58,7 @@ func TestCopyFileIntoDirectory(t *testing.T) {
 	if !info.ModTime().Equal(stamp) {
 		t.Errorf("the copy is dated %v, want the date of the original, %v", info.ModTime(), stamp)
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o640 {
+	if keepsModes() && info.Mode().Perm() != 0o640 {
 		t.Errorf("the copy has permissions %v, want those of the original", info.Mode().Perm())
 	}
 	if j.Files != 1 || j.Dirs != 0 || j.Bytes != 5 {
@@ -276,7 +295,7 @@ func TestCopyTree(t *testing.T) {
 			t.Errorf("%s is dated %v, want %v", dir, info.ModTime(), stamp)
 		}
 	}
-	if runtime.GOOS != "windows" {
+	if keepsModes() {
 		info, _ := os.Stat(filepath.Join(dst, "proj", "code"))
 		if info.Mode().Perm() != 0o750 {
 			t.Errorf("proj/code has permissions %v, want 0750", info.Mode().Perm())
@@ -334,7 +353,7 @@ func TestCopyTreeMergesIntoADirectoryThatExists(t *testing.T) {
 		"proj/", "proj/README=r", "proj/code/", "proj/code/main.go=old",
 		"proj/code/util/", "proj/code/util/u.go=u", "proj/empty/", "proj/keep.txt=k")
 	// The directory that was there keeps its own permissions.
-	if info, _ := os.Stat(filepath.Join(dst, "proj")); runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+	if info, _ := os.Stat(filepath.Join(dst, "proj")); keepsModes() && info.Mode().Perm() != 0o700 {
 		t.Errorf("the directory that was merged into now has permissions %v, want 0700 as before", info.Mode().Perm())
 	}
 	// A tree of which a part was skipped is not done.
@@ -676,12 +695,18 @@ func TestCopyReadOnlyFile(t *testing.T) {
 	src, dst := filepath.Join(root, "src", "a.txt"), filepath.Join(root, "dst")
 	writeMode(t, src, "one", 0o444)
 	mkdir(t, dst)
+	// What "read-only" looks like is for the file system to say: not every
+	// one keeps all the permissions.
+	original, err := os.Stat(src)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	if err := (&Job{Handler: quiet(t)}).Copy([]string{src}, dst); err != nil {
 		t.Fatal(err)
 	}
-	if info, _ := os.Stat(filepath.Join(dst, "a.txt")); info.Mode().Perm() != 0o444 {
-		t.Errorf("the copy has permissions %v, want 0444", info.Mode().Perm())
+	if info, _ := os.Stat(filepath.Join(dst, "a.txt")); info.Mode().Perm() != original.Mode().Perm() {
+		t.Errorf("the copy has permissions %v, want %v like the original", info.Mode().Perm(), original.Mode().Perm())
 	}
 
 	// A read-only file can be replaced: what counts is the directory.

@@ -1520,6 +1520,52 @@ func TestDeleteWhenTheDiskNoLongerMatchesTheList(t *testing.T) {
 	contains(t, w.snap("ask"), `Delete "a.txt"?`, "The directory is deleted with everything in it.")
 }
 
+// The question stays on the screen for as long as the user thinks about it,
+// and it is about the list as well. What changes in that time is not deleted
+// either: the job itself looks at each file once more before it deletes it.
+func TestDeleteWhenTheDiskChangesWhileTheQuestionIsOpen(t *testing.T) {
+	w := newWorld(t, 80, 14)
+	w.scr.Script().
+		Key(kDown, kDown, tty.F(8)). // a.txt
+		Do(func() {
+			if err := os.Remove(w.path("left/a.txt")); err != nil {
+				t.Fatal(err)
+			}
+			w.write("left/a.txt/precious.txt", "p")
+		}).
+		Snap("ask").Key(kEnter).Snap("refused").Text("s").Snap("fresh").
+		Key(kQuit)
+	w.start()
+
+	contains(t, w.snap("ask"), `Delete "a.txt"?`)
+	if w.file("left/a.txt/precious.txt") != "p" {
+		t.Fatalf("the directory that took the file's place while the question was open was deleted")
+	}
+	contains(t, w.snap("refused"), "╭ Cannot delete ", "a.txt", "it has become a directory since the list was read")
+	contains(t, w.snap("fresh"), "│ a.txt/ ")
+}
+
+// A file that cannot be examined has not changed. The user is asked as usual
+// and is then told why the file cannot be deleted. To say that the list is
+// out of date would be wrong, and wrong again at every try.
+func TestDeleteWhereFilesCannotBeExamined(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Getuid() == 0 {
+		t.Skip("needs a directory that can be listed but not searched")
+	}
+	w := newWorld(t, 80, 14)
+	if err := os.Chmod(w.left, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(w.left, 0o755) })
+	w.scr.Script().
+		Key(kDown, kDown, tty.F(8)).Snap("ask").Key(kEnter).Snap("why").Text("t").
+		Key(kQuit)
+	w.start()
+
+	contains(t, w.snap("ask"), `Delete "a.txt"?`)
+	containsFold(t, w.snap("why"), "Cannot delete", "a.txt", "permission denied")
+}
+
 func TestDeleteWhenTheFileIsGoneAlready(t *testing.T) {
 	w := newWorld(t, 80, 14)
 	w.scr.Script().

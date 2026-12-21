@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -120,7 +120,7 @@ func TestMoveToAnotherDisk(t *testing.T) {
 	if !info.ModTime().Equal(stamp) {
 		t.Errorf("the moved file is dated %v, want %v", info.ModTime(), stamp)
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o640 {
+	if keepsModes() && info.Mode().Perm() != 0o640 {
 		t.Errorf("the moved file has permissions %v", info.Mode().Perm())
 	}
 	if j.Files != 1 || j.Bytes != 5 || !reflect.DeepEqual(j.Done, []string{src}) {
@@ -374,6 +374,103 @@ func TestMoveChangesTheCaseOfAName(t *testing.T) {
 		t.Errorf("names = %v", got)
 	}
 	wantTree(t, root, "Docs/", "Docs/f=f", "README.txt=r")
+}
+
+// lazyRename is a Rename that does nothing, and says it is done, when a file
+// is to get another spelling of the name it has. Linux behaves so on a FAT
+// volume: to the system the two names are one file, and renaming a file to
+// itself is no work.
+func lazyRename(oldname, newname string) error {
+	if filepath.Dir(oldname) == filepath.Dir(newname) && strings.EqualFold(filepath.Base(oldname), filepath.Base(newname)) {
+		return nil
+	}
+	return os.Rename(oldname, newname)
+}
+
+// The job must not take the system's word for it: the user asked for the
+// new spelling and is told that it is done.
+func TestMoveChangesTheCaseOfANameWhereRenamingDoesNothing(t *testing.T) {
+	root := t.TempDir()
+	if !caseBlind(t, root) {
+		t.Skip("this file system tells capitals from small letters")
+	}
+	write(t, filepath.Join(root, "readme.txt"), "r")
+	write(t, filepath.Join(root, "docs", "f"), "f")
+
+	j := &Job{Handler: quiet(t), FS: faultFS{rename: lazyRename}}
+	if err := j.Move([]string{filepath.Join(root, "readme.txt")}, filepath.Join(root, "README.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := j.Move([]string{filepath.Join(root, "docs")}, filepath.Join(root, "Docs")); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, root); !reflect.DeepEqual(got, []string{"Docs", "README.txt"}) {
+		t.Errorf("names = %v", got)
+	}
+	wantTree(t, root, "Docs/", "Docs/f=f", "README.txt=r")
+	if j.Files != 1 || j.Dirs != 1 {
+		t.Errorf("counted %d files and %d directories, want 1 and 1", j.Files, j.Dirs)
+	}
+}
+
+// The other way leads over a third name. If the file gets stuck there, it is
+// put back under the name it had.
+func TestMoveChangesTheCaseOfANameAndFailsHalfway(t *testing.T) {
+	root := t.TempDir()
+	if !caseBlind(t, root) {
+		t.Skip("this file system tells capitals from small letters")
+	}
+	old, renamed := filepath.Join(root, "readme.txt"), filepath.Join(root, "README.txt")
+	write(t, old, "r")
+
+	refused := &fs.PathError{Op: "rename", Path: renamed, Err: fs.ErrPermission}
+	third := ""
+	fsys := faultFS{rename: func(oldname, newname string) error {
+		if newname == renamed && oldname != old {
+			third = filepath.Base(oldname)
+			return refused // the step from the third name to the new one
+		}
+		return lazyRename(oldname, newname)
+	}}
+	h := &fake{t: t, recovery: []Recovery{SkipThis}}
+	j := &Job{Handler: h, FS: fsys}
+	if err := j.Move([]string{old}, renamed); err != nil {
+		t.Fatal(err)
+	}
+	h.done()
+	wantFailure(t, h.failures[0], "move", old, fs.ErrPermission)
+	if got := names(t, root); !reflect.DeepEqual(got, []string{"readme.txt"}) {
+		t.Errorf("names = %v, want the file back under its old name", got)
+	}
+	if len(j.Done) != 0 {
+		t.Errorf("Done = %v", j.Done)
+	}
+	// Should the program be killed between the two steps, the user must be
+	// able to find the file: not hidden, and next to where it was.
+	if !strings.HasPrefix(third, "readme.txt.") {
+		t.Errorf("the third name was %q, want one that begins with the old name", third)
+	}
+}
+
+// A name can be too long to have anything added to it. Then any third name
+// will do.
+func TestMoveChangesTheCaseOfAVeryLongName(t *testing.T) {
+	root := t.TempDir()
+	if !caseBlind(t, root) {
+		t.Skip("this file system tells capitals from small letters")
+	}
+	long := strings.Repeat("n", 250)
+	old, renamed := filepath.Join(root, long), filepath.Join(root, strings.ToUpper(long))
+	if err := os.WriteFile(old, []byte("x"), 0o644); err != nil {
+		t.Skipf("this file system has no room for such a name: %v", err)
+	}
+	j := &Job{Handler: quiet(t), FS: faultFS{rename: lazyRename}}
+	if err := j.Move([]string{old}, renamed); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(t, root); !reflect.DeepEqual(got, []string{strings.ToUpper(long)}) {
+		t.Errorf("names = %.20q..., want the name in capitals", got)
+	}
 }
 
 func TestMoveLink(t *testing.T) {

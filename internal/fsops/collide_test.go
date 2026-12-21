@@ -179,8 +179,62 @@ func TestTwoSourcesForOneNameThatDifferInCapitals(t *testing.T) {
 	if !caseBlind(t, root) {
 		t.Skip("this file system tells capitals from small letters")
 	}
+	for _, pair := range [][2]string{
+		{"Makefile", "makefile"},
+		// Greek has two small letters for one capital sigma. A rule of
+		// thumb such as "make all letters small" keeps them apart.
+		{"\u039f\u0394\u039f\u03a3.txt", "\u03bf\u03b4\u03bf\u03c2.txt"},
+	} {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, pair[0]), "")
+		if _, err := os.Stat(filepath.Join(dir, pair[1])); err != nil {
+			t.Logf("%q and %q are two names here", pair[0], pair[1])
+			continue
+		}
+		dst := mkdirAll(t, filepath.Join(dir, "dst"))
+		first, second := filepath.Join(dir, "a", pair[0]), filepath.Join(dir, "b", pair[1])
+		write(t, first, "from a")
+		write(t, second, "from b")
+
+		h := &fake{t: t, recovery: []Recovery{SkipThis}}
+		j := &Job{Handler: h}
+		if err := j.Move([]string{first, second}, dst); err != nil {
+			t.Fatal(err)
+		}
+		h.done()
+		if len(h.failures) != 1 {
+			t.Fatalf("%q: %d failures, want 1", pair, len(h.failures))
+		}
+		wantFailure(t, h.failures[0], "move", second, ErrCollision)
+		if read(t, filepath.Join(dst, pair[0])) != "from a" || read(t, second) != "from b" {
+			t.Errorf("%q: a file was lost", pair)
+		}
+	}
+}
+
+// formBlind reports whether dir takes the two ways to write an accented
+// letter, in one piece or as a letter and an accent, for one name.
+func formBlind(t *testing.T, dir string) bool {
+	t.Helper()
+	write(t, filepath.Join(dir, "prob\u00e9"), "")
+	defer os.Remove(filepath.Join(dir, "prob\u00e9"))
+	_, err := os.Stat(filepath.Join(dir, "probe\u0301"))
+	return err == nil
+}
+
+// Two names can be one file without having the same letters: here an
+// accented letter is written in two ways, which are one name on a Mac. No
+// comparing of names finds that out. The number of the file does.
+func TestTwoSourcesForOneNameThatDifferInUnicodeForm(t *testing.T) {
+	root := t.TempDir()
+	if !formBlind(t, root) {
+		t.Skip("this file system takes the two ways to write an accented letter for two names")
+	}
+	if forgetfulMode() {
+		t.Skip("this is what the numbers of files are for, and here they are not to be trusted")
+	}
 	dst := mkdirAll(t, filepath.Join(root, "dst"))
-	first, second := filepath.Join(root, "a", "Makefile"), filepath.Join(root, "b", "makefile")
+	first, second := filepath.Join(root, "a", "caf\u00e9"), filepath.Join(root, "b", "cafe\u0301")
 	write(t, first, "from a")
 	write(t, second, "from b")
 
@@ -191,9 +245,69 @@ func TestTwoSourcesForOneNameThatDifferInCapitals(t *testing.T) {
 	}
 	h.done()
 	wantFailure(t, h.failures[0], "move", second, ErrCollision)
-	if read(t, filepath.Join(dst, "Makefile")) != "from a" || read(t, second) != "from b" {
+	if read(t, filepath.Join(dst, "caf\u00e9")) != "from a" || read(t, second) != "from b" {
 		t.Errorf("a file was lost")
 	}
+}
+
+// The same for two directories whose names differ in capitals: where that is
+// one name, the second is merged into the first, and what the first brought
+// must stay.
+func TestTwoSourceDirectoriesThatDifferInCapitals(t *testing.T) {
+	root := t.TempDir()
+	if !caseBlind(t, root) {
+		t.Skip("this file system tells capitals from small letters")
+	}
+	dst := mkdirAll(t, filepath.Join(root, "dst"))
+	write(t, filepath.Join(root, "a", "Docs", "notes"), "from a")
+	write(t, filepath.Join(root, "b", "docs", "notes"), "from b")
+	write(t, filepath.Join(root, "b", "docs", "more"), "more")
+
+	h := &fake{t: t, recovery: []Recovery{SkipThis}}
+	j := &Job{Handler: h}
+	if err := j.Move([]string{filepath.Join(root, "a", "Docs"), filepath.Join(root, "b", "docs")}, dst); err != nil {
+		t.Fatal(err)
+	}
+	h.done()
+	wantFailure(t, h.failures[0], "move", filepath.Join(root, "b", "docs", "notes"), ErrCollision)
+	if read(t, filepath.Join(dst, "Docs", "notes")) != "from a" || read(t, filepath.Join(dst, "Docs", "more")) != "more" {
+		t.Errorf("the directories were not merged as they should be")
+	}
+	wantTree(t, filepath.Join(root, "b"), "docs/", "docs/notes=from b")
+}
+
+// Where capitals do count, "Makefile" and "makefile" are two files, and the
+// second of them is no business of the job's first: a file of that name that
+// was there before is replaced if the user says so.
+func TestNamesThatDifferInCapitalsWhereThatCounts(t *testing.T) {
+	root := t.TempDir()
+	if caseBlind(t, root) {
+		t.Skip("this file system does not tell capitals from small letters")
+	}
+	dst := mkdirAll(t, filepath.Join(root, "dst"))
+	src := mkdirAll(t, filepath.Join(root, "src"))
+	write(t, filepath.Join(src, "Makefile"), "new M")
+	write(t, filepath.Join(src, "makefile"), "new m")
+	write(t, filepath.Join(src, "Docs", "f"), "new D")
+	write(t, filepath.Join(src, "docs", "f"), "new d")
+	write(t, filepath.Join(dst, "makefile"), "old m")
+	write(t, filepath.Join(dst, "docs", "f"), "old d")
+
+	h := &fake{t: t, answers: []Answer{Overwrite, Overwrite}}
+	j := &Job{Handler: h}
+	sources := []string{
+		filepath.Join(src, "Makefile"), filepath.Join(src, "makefile"),
+		filepath.Join(src, "Docs"), filepath.Join(src, "docs"),
+	}
+	if err := j.Move(sources, dst); err != nil {
+		t.Fatal(err)
+	}
+	h.done()
+	if len(h.failures) != 0 {
+		t.Fatalf("failures: %v", h.failures)
+	}
+	wantTree(t, dst, "Docs/", "Docs/f=new D", "Makefile=new M", "docs/", "docs/f=new d", "makefile=new m")
+	wantTree(t, src)
 }
 
 // A link in the destination is not a directory to merge into, wherever it
@@ -301,7 +415,7 @@ func TestNamesThatWindowsCannotTellApart(t *testing.T) {
 	}
 
 	for name, run := range map[string]func(*Job) error{
-		"delete": func(j *Job) error { return j.Delete([]string{odd}) },
+		"delete": func(j *Job) error { return j.Delete(asListed(odd)) },
 		"copy":   func(j *Job) error { return j.Copy([]string{odd}, dst) },
 		"move":   func(j *Job) error { return j.Move([]string{odd}, dst) },
 	} {
@@ -320,7 +434,7 @@ func TestNamesThatWindowsCannotTellApart(t *testing.T) {
 
 	// Elsewhere the name is a name like any other.
 	j := &Job{Handler: quiet(t)}
-	if err := j.Delete([]string{odd}); err != nil {
+	if err := j.Delete(asListed(odd)); err != nil {
 		t.Fatal(err)
 	}
 	wantTree(t, root, "dst/", "report=the neighbour")

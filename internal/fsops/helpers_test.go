@@ -198,6 +198,22 @@ func noLeftovers(t *testing.T, root string) {
 	}
 }
 
+// forgetfulMode reports whether every job runs on a file system whose file
+// numbers cannot be trusted (see forgetful, which exists on some systems
+// only).
+var forgetfulMode = func() bool { return false }
+
+// asListed returns the paths as targets for Delete, each as what it is now:
+// the list the user looked at was up to date.
+func asListed(paths ...string) []Target {
+	var out []Target
+	for _, path := range paths {
+		info, err := os.Lstat(path)
+		out = append(out, Target{Path: path, Dir: err == nil && info.IsDir()})
+	}
+	return out
+}
+
 // wantFailure checks one reported failure: what could not be done, to which
 // path, and why.
 func wantFailure(t *testing.T, err error, verb, path string, reason error) {

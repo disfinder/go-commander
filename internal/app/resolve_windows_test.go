@@ -10,8 +10,7 @@ import (
 )
 
 // On Windows a path can start at the root of the drive one is on, or name a
-// drive without saying where on it. This test has never run: no Windows
-// machine was at hand when it was written.
+// drive without saying where on it.
 func TestResolveOnWindows(t *testing.T) {
 	p := &panel.Panel{Dir: `C:\Users\me\docs`, Home: `C:\Users\me`}
 	tests := []struct {

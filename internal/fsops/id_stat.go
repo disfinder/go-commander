@@ -11,9 +11,9 @@ import (
 )
 
 // fileID returns the pair of numbers by which the system tells one file from
-// all others: the device it is on and its number there. ok is false if the
-// details of the file do not hold them.
-func fileID(info fs.FileInfo) (id [2]uint64, ok bool) {
+// all others: the device it is on and its number there. They are part of the
+// details of the file; ok is false if they are missing.
+func fileID(_ string, info fs.FileInfo) (id [2]uint64, ok bool) {
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
 		return id, false

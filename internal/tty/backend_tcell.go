@@ -94,8 +94,28 @@ func (t *tcellScreen) Show() { t.s.Show() }
 // Sync implements Screen.
 func (t *tcellScreen) Sync() { t.s.Sync() }
 
-// Suspend implements Screen.
-func (t *tcellScreen) Suspend() error { return t.s.Suspend() }
+// Suspend implements Screen. Keys that were typed and have not been read by
+// now are dropped. They came after the key that made the program hand the
+// terminal over, so they were meant for whoever gets it, or were a slip; to
+// act on them when the terminal comes back, perhaps much later, would be to
+// do something the user is not looking for.
+func (t *tcellScreen) Suspend() error {
+	if err := t.s.Suspend(); err != nil {
+		return err
+	}
+	t.more = nil
+	for q := t.s.EventQ(); ; {
+		select {
+		case ev, open := <-q:
+			if _, lost := ev.(*tcell.EventError); lost || !open {
+				t.gone = true
+				return nil
+			}
+		default:
+			return nil
+		}
+	}
+}
 
 // Resume implements Screen.
 func (t *tcellScreen) Resume() error { return t.s.Resume() }

@@ -87,6 +87,21 @@ func within(t *testing.T, limit time.Duration, done <-chan readResult, what stri
 	}
 }
 
+// drain calls Drain, which must not take long.
+func drain(t *testing.T, tt *macTTY) {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- tt.Drain() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatalf("Drain did not come back: a read is still waiting on the terminal")
+	}
+}
+
 func startTTY(t *testing.T, terminal string) *macTTY {
 	t.Helper()
 	tt, err := newMacTTY(terminal)
@@ -132,10 +147,9 @@ func TestMacTTYDrainLeavesNoReadWaiting(t *testing.T) {
 	done := readInBackground(tt)
 	time.Sleep(50 * time.Millisecond) // let it get into the kernel
 	began := time.Now()
-	if err := tt.Drain(); err != nil {
-		t.Fatal(err)
-	}
-	if took := time.Since(began); took > 400*time.Millisecond {
+	drain(t, tt)
+	// Whoever waits for the viewer to come up waits for this.
+	if took := time.Since(began); took > 50*time.Millisecond {
 		t.Errorf("Drain took %v", took)
 	}
 	if r := within(t, 100*time.Millisecond, done, "after Drain"); r.data != "" || r.err != nil {
@@ -172,6 +186,174 @@ func TestMacTTYDrainLeavesNoReadWaiting(t *testing.T) {
 	}
 }
 
+// A key that is typed while the terminal is being handed over is for the
+// program that gets the terminal. A read of ours that was waiting at that
+// moment must not take it: an editor that misses its first key does
+// something else than what was typed.
+func TestMacTTYKeysTypedDuringTheHandOverAreLeftAlone(t *testing.T) {
+	keyboard, terminal := openPTY(t)
+	// The shell that started us has the terminal open all the time, and so
+	// has the program that gets it next. (A terminal that nobody has open
+	// any more forgets what was typed.)
+	other, err := os.OpenFile(terminal, os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	tt := startTTY(t, terminal)
+
+	done := readInBackground(tt)
+	time.Sleep(20 * time.Millisecond) // the read is waiting for a key now
+	drained := make(chan struct{})
+	go func() {
+		tt.Drain()
+		close(drained)
+	}()
+	time.Sleep(10 * time.Millisecond) // the hand-over has begun
+	typeKeys(t, keyboard, "i")
+	select {
+	case <-drained:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("Drain did not come back")
+	}
+	if r := within(t, 200*time.Millisecond, done, "after Drain"); r.data != "" || r.err != nil {
+		t.Errorf("the read that was waiting took %q, %v; the key was not for us", r.data, r.err)
+	}
+	if err := tt.Stop(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The next program reads lines, so the line is ended for it.
+	typeKeys(t, keyboard, "\n")
+	line := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 64)
+		n, _ := other.Read(buf)
+		line <- string(buf[:n])
+	}()
+	select {
+	case got := <-line:
+		if got != "i\n" {
+			t.Errorf("the next program read %q, want the key that was typed during the hand-over and the end of the line", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Errorf("the next program got nothing")
+	}
+}
+
+// The narrowest case: the terminal has been released, and it is a key, not
+// the release, that ends the wait of the read. The read must not take the
+// key even then.
+func TestMacTTYAKeyThatEndsTheWaitAfterTheReleaseIsLeftAlone(t *testing.T) {
+	keyboard, terminal := openPTY(t)
+	other, err := os.OpenFile(terminal, os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	tt := startTTY(t, terminal)
+
+	done := readInBackground(tt)
+	time.Sleep(20 * time.Millisecond)
+	tt.released.Store(true) // released, but nobody has woken the read yet
+	typeKeys(t, keyboard, "i")
+	if r := within(t, 500*time.Millisecond, done, "after the key"); r.data != "" || r.err != nil {
+		t.Errorf("the read took %q, %v; the terminal was no longer ours", r.data, r.err)
+	}
+	if err := tt.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	typeKeys(t, keyboard, "\n")
+	line := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 64)
+		n, _ := other.Read(buf)
+		line <- string(buf[:n])
+	}()
+	select {
+	case got := <-line:
+		if got != "i\n" {
+			t.Errorf("the next program read %q, want the key and the end of the line", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Errorf("the next program got nothing")
+	}
+}
+
+// The device must never be left waiting inside a read, because such a read
+// cannot be called off. Should the terminal turn out to have nothing after
+// all, the read comes back with nothing.
+func TestMacTTYNeverWaitsInARead(t *testing.T) {
+	_, terminal := openPTY(t)
+	tt := startTTY(t, terminal)
+	done := make(chan readResult, 1)
+	go func() {
+		buf := make([]byte, 8)
+		n, err := tt.take(buf)
+		done <- readResult{string(buf[:n]), err}
+	}()
+	select {
+	case r := <-done:
+		if r.data != "" {
+			t.Errorf("read %q from a terminal at which nothing was typed", r.data)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("a read of a terminal that has nothing waits for a key")
+	}
+}
+
+// A device that is told to let go while nobody reads must not stay "woken":
+// after the next Start it waits for keys as before, and does not spin.
+func TestMacTTYWaitsAgainAfterAReleaseThatWokeNobody(t *testing.T) {
+	keyboard, terminal := openPTY(t)
+	tt := startTTY(t, terminal)
+	drain(t, tt) // no read is waiting
+	drain(t, tt)
+	if err := tt.Start(); err != nil { // without a Stop in between
+		t.Fatal(err)
+	}
+	done := readInBackground(tt)
+	select {
+	case r := <-done:
+		t.Fatalf("a read came back with %q, %v although nothing was typed", r.data, r.err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	// What woke nobody must be used up by now. Left in the pipe, it would
+	// end every wait at once, and the read would wait by going in circles.
+	const howMuchIsThere = 0x4004667f // FIONREAD, which the system package does not name for macOS
+	if left, err := unix.IoctlGetInt(tt.wakeR, howMuchIsThere); err != nil || left != 0 {
+		t.Errorf("%d wake-up calls are still in the pipe (%v): the read is spinning", left, err)
+	}
+	typeKeys(t, keyboard, "k")
+	if r := within(t, time.Second, done, "after a key"); r.data != "k" || r.err != nil {
+		t.Errorf("read %q, %v; want the key", r.data, r.err)
+	}
+}
+
+// Keys that were typed while another program had the terminal, and that it
+// left unread, are not for us.
+func TestMacTTYForgetsWhatWasTypedForSomeoneElse(t *testing.T) {
+	keyboard, terminal := openPTY(t)
+	other, err := os.OpenFile(terminal, os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+
+	typeKeys(t, keyboard, "left over\n")
+	tt := startTTY(t, terminal)
+	done := readInBackground(tt)
+	select {
+	case r := <-done:
+		t.Fatalf("a read gave %q, %v: that was typed before the terminal was ours", r.data, r.err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	typeKeys(t, keyboard, "z")
+	if r := within(t, time.Second, done, "after a key"); r.data != "z" || r.err != nil {
+		t.Errorf("read %q, %v; want the key typed since", r.data, r.err)
+	}
+}
+
 func terminalMode(t *testing.T, terminal string) (canonical, echo bool, vmin, vtime uint8) {
 	t.Helper()
 	f, err := os.OpenFile(terminal, os.O_RDWR|unix.O_NOCTTY, 0)
@@ -188,6 +370,14 @@ func terminalMode(t *testing.T, terminal string) (canonical, echo bool, vmin, vt
 
 func TestMacTTYStopPutsTheTerminalBack(t *testing.T) {
 	_, terminal := openPTY(t)
+	// As the shell does, someone keeps the terminal open throughout. (A
+	// terminal that nobody has open any more goes back to its first state
+	// all by itself, which would hide a Stop that does nothing.)
+	shell, err := os.OpenFile(terminal, os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shell.Close()
 	canonical, echo, vmin, vtime := terminalMode(t, terminal)
 	if !canonical || !echo {
 		t.Fatalf("a fresh terminal should take lines and echo them")

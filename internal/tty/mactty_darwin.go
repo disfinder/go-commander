@@ -29,9 +29,12 @@ import (
 // goes to it and is lost. An editor that misses its first key does something
 // else than what was typed.
 //
-// So this device never waits for long: a read gives up after a tenth of a
-// second and is started again, and handing over the terminal waits for the
-// read that is under way to give up. After that nothing of ours is listening.
+// So this device never waits in a read. It waits for one of two things to
+// become readable, the terminal or a pipe of its own, and reads from the
+// terminal only when there is something there. Handing over the terminal
+// writes to the pipe: the wait ends at once, and nothing has been taken from
+// the terminal. What is typed from that moment on stays where it is, for the
+// program that gets the terminal.
 type macTTY struct {
 	device string
 	file   *os.File
@@ -40,16 +43,25 @@ type macTTY struct {
 	resize chan os.Signal
 
 	// released is set while the terminal is not ours to read from. reading
-	// is held for as long as a read is in the kernel.
+	// is held for as long as a Read is at work, and by whoever changes the
+	// fields above.
 	released atomic.Bool
 	reading  sync.Mutex
+
+	// The pipe. A byte written to wakeW makes the Read that is waiting at
+	// wakeR look at released. waking guards wakeW: it is written to by
+	// those who cannot wait for a Read to end.
+	wakeR  int
+	waking sync.Mutex
+	wakeW  int
 }
 
-// readNap is how long a read waits for a key before it gives up. The unit of
-// the terminal's timer is a tenth of a second.
+// patience tells a terminal that is gone from one that is merely quiet. Both
+// read as nothing. But a terminal that is there is not said to have keys
+// when it has none; one that is gone is said so again at once, every time.
 const (
-	readNapTenths = 1
-	readNap       = readNapTenths * 100 * time.Millisecond
+	patience   = 20 * time.Millisecond
+	hastyLimit = 8
 )
 
 // newMacTTY returns a device for the terminal with the given path, usually
@@ -63,13 +75,37 @@ func newMacTTY(device string) (*macTTY, error) {
 	if !term.IsTerminal(int(f.Fd())) {
 		return nil, fmt.Errorf("%s is not a terminal", device)
 	}
-	return &macTTY{device: device, fd: -1}, nil
+	return &macTTY{device: device, fd: -1, wakeR: -1, wakeW: -1}, nil
+}
+
+// newWakePipe returns a pipe whose ends are closed in programs that this one
+// starts, and that never make a reader or a writer wait.
+func newWakePipe() (ends [2]int, err error) {
+	// The lock keeps a program from being started between the making of
+	// the pipe and the marking of its ends.
+	syscall.ForkLock.RLock()
+	defer syscall.ForkLock.RUnlock()
+	if err := unix.Pipe(ends[:]); err != nil {
+		return [2]int{-1, -1}, err
+	}
+	for _, fd := range ends {
+		unix.CloseOnExec(fd)
+		if err := unix.SetNonblock(fd, true); err != nil {
+			unix.Close(ends[0])
+			unix.Close(ends[1])
+			return [2]int{-1, -1}, err
+		}
+	}
+	return ends, nil
 }
 
 // Start implements tcell's Tty: it takes the terminal and puts it into raw
 // mode.
 func (t *macTTY) Start() error {
+	t.reading.Lock()
+	defer t.reading.Unlock()
 	if t.file != nil {
+		t.released.Store(false)
 		return nil
 	}
 	// The device is opened anew each time. tcell does the same, having
@@ -87,28 +123,47 @@ func (t *macTTY) Start() error {
 	}
 	tio, err := unix.IoctlGetTermios(fd, unix.TIOCGETA)
 	if err == nil {
-		tio.Cc[unix.VMIN], tio.Cc[unix.VTIME] = 0, readNapTenths
+		// A read gives what there is and does not wait.
+		tio.Cc[unix.VMIN], tio.Cc[unix.VTIME] = 0, 0
 		err = unix.IoctlSetTermios(fd, unix.TIOCSETA, tio)
 	}
 	if err == nil {
 		// What was typed while someone else had the terminal is not for us.
 		err = unix.IoctlSetPointerInt(fd, unix.TIOCFLUSH, unix.TCIFLUSH)
 	}
+	var wake [2]int
+	if err == nil {
+		wake, err = newWakePipe()
+	}
+	if err == nil && max(fd, wake[0]) >= unix.FD_SETSIZE {
+		unix.Close(wake[0])
+		unix.Close(wake[1])
+		err = errors.New("too many files are open to wait for the terminal")
+	}
 	if err != nil {
 		term.Restore(fd, saved)
 		f.Close()
 		return err
 	}
-	t.file, t.fd, t.saved = f, fd, saved
+	t.file, t.fd, t.saved, t.wakeR = f, fd, saved, wake[0]
+	t.waking.Lock()
+	t.wakeW = wake[1]
+	t.waking.Unlock()
 	t.released.Store(false)
 	return nil
 }
 
 // release makes sure that no read of ours is waiting on the terminal, now or
-// later, until Start is called again.
+// later, until Start is called again. It takes no time: the read that is
+// waiting is woken, and has taken nothing.
 func (t *macTTY) release() {
 	t.released.Store(true)
-	t.reading.Lock() // the read that is under way gives up within readNap
+	t.waking.Lock()
+	if t.wakeW >= 0 {
+		unix.Write(t.wakeW, []byte{0}) // a pipe that is full has woken it already
+	}
+	t.waking.Unlock()
+	t.reading.Lock() // until the read has left
 	t.reading.Unlock()
 }
 
@@ -121,34 +176,78 @@ func (t *macTTY) Drain() error {
 
 // Stop implements tcell's Tty: it gives the terminal back as it was found.
 func (t *macTTY) Stop() error {
+	t.release()
+	t.reading.Lock()
+	defer t.reading.Unlock()
 	if t.file == nil {
 		return nil
 	}
-	t.release()
 	t.NotifyResize(nil)
 	err := term.Restore(t.fd, t.saved)
 	t.file.Close()
-	t.file, t.fd = nil, -1
+	unix.Close(t.wakeR)
+	t.waking.Lock()
+	unix.Close(t.wakeW)
+	t.wakeW = -1
+	t.waking.Unlock()
+	t.file, t.fd, t.wakeR = nil, -1, -1
 	return err
 }
 
 // Close implements tcell's Tty.
 func (t *macTTY) Close() error { return t.Stop() }
 
+// wait waits until the terminal has something to read or the device is
+// woken, and reports whether it is the terminal.
+func (t *macTTY) wait() (ready bool, err error) {
+	for {
+		var set unix.FdSet
+		set.Set(t.fd)
+		set.Set(t.wakeR)
+		_, err := unix.Select(max(t.fd, t.wakeR)+1, &set, nil, nil, nil)
+		switch {
+		case errors.Is(err, unix.EINTR):
+			continue
+		case err != nil:
+			return false, err
+		}
+		if set.IsSet(t.wakeR) {
+			var spent [16]byte
+			unix.Read(t.wakeR, spent[:])
+		}
+		return set.IsSet(t.fd), nil
+	}
+}
+
+// take reads what the terminal has. It does not wait: a terminal that has
+// nothing gives nothing. (The terminal was said to have something, but
+// another program at the same terminal may have been quicker.)
+func (t *macTTY) take(b []byte) (int, error) { return unix.Read(t.fd, b) }
+
 // Read implements tcell's Tty. It returns when keys have arrived, or without
 // any when the terminal has been released.
 func (t *macTTY) Read(b []byte) (int, error) {
-	hasty := 0 // reads in a row that came back empty-handed at once
+	t.reading.Lock()
+	defer t.reading.Unlock()
+	hasty := 0 // times in a row the terminal had keys, it was said, and had none
 	for {
-		t.reading.Lock()
 		if t.released.Load() {
-			t.reading.Unlock()
 			return 0, nil
 		}
 		began := time.Now()
-		n, err := unix.Read(t.fd, b)
-		t.reading.Unlock()
+		ready, err := t.wait()
+		if err != nil {
+			return 0, err
+		}
+		// Woken to let go: what has been typed stays where it is.
+		if t.released.Load() {
+			return 0, nil
+		}
+		if !ready {
+			continue
+		}
 
+		n, err := t.take(b)
 		switch {
 		case n > 0:
 			return n, nil
@@ -157,11 +256,9 @@ func (t *macTTY) Read(b []byte) (int, error) {
 		case err != nil:
 			return 0, err
 		}
-		// Nothing: either the nap is over, or the terminal is gone, which
-		// reads as nothing too, but without the nap.
-		if time.Since(began) >= readNap/4 {
+		if time.Since(began) >= patience {
 			hasty = 0
-		} else if hasty++; hasty == 8 {
+		} else if hasty++; hasty == hastyLimit {
 			return 0, io.EOF
 		}
 	}

@@ -271,3 +271,34 @@ func TestBackendNoKeysAfterFini(t *testing.T) {
 		}
 	}
 }
+
+// What was typed before the terminal was handed to another program, and has
+// not been read yet, was typed for that program or by mistake. It must not
+// be acted on when the terminal comes back, minutes later.
+func TestBackendForgetsKeysWhenTheTerminalIsHandedOver(t *testing.T) {
+	mt, scr := newMockBackend(t, 20, 5)
+	for len(scr.s.EventQ()) > 0 {
+		scr.PollEvent(false)
+	}
+	mt.KeyTap(vt.KeyX)
+	deadline := time.Now().Add(2 * time.Second)
+	for len(scr.s.EventQ()) == 0 { // until the key has come through the terminal
+		if time.Now().After(deadline) {
+			t.Fatalf("the key never arrived")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// (The terminal is not taken back here: the terminal emulator that
+	// stands in for a real one cannot be started twice without a data race
+	// of its own.)
+	if err := scr.Suspend(); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(scr.s.EventQ()); n != 0 {
+		t.Errorf("%d events from before the hand-over are still waiting", n)
+	}
+	if ev := scr.PollEvent(false); ev != nil {
+		t.Errorf("an event from before the hand-over was delivered after it: %#v", ev)
+	}
+}

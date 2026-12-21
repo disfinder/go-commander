@@ -167,13 +167,34 @@ func (w *world) start(args ...string) int {
 	return code
 }
 
+// snap returns the screen as it was at a snapshot of the script, in the
+// form that Unix gives it: see asOnUnix.
 func (w *world) snap(name string) string {
 	w.t.Helper()
 	s := w.scr.Snapshot(name)
 	if s == "" {
 		w.t.Fatalf("the script never reached the snapshot %q", name)
 	}
-	return s
+	return asOnUnix(s)
+}
+
+// windowsLooks are the two things that Windows shows differently in what the
+// tests look at: every file may be written by everyone, as far as the file
+// system says, and paths are written with the other stroke.
+var windowsLooks = strings.NewReplacer(
+	"-rw-rw-rw-", "-rw-r--r--",
+	"drwxrwxrwx", "drwxr-xr-x",
+	` \ `, ` \ `, // a stroke on its own is not part of a path
+	`\`, "/",
+)
+
+// asOnUnix returns a screen text as Unix would show it, so that one picture
+// serves all systems. Nothing changes the width of a line.
+func asOnUnix(screen string) string {
+	if runtime.GOOS != "windows" {
+		return screen
+	}
+	return windowsLooks.Replace(screen)
 }
 
 // line returns line n of a screen text; a negative n counts from the end.
@@ -276,15 +297,7 @@ func containsFold(t *testing.T, screen string, wants ...string) {
 	}
 }
 
-func unixPictures(t *testing.T) {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("the pictures show Unix permissions and paths")
-	}
-}
-
 func TestStartScreen(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 12)
 	w.scr.Script().Snap("start").Key(kQuit)
 	if code := w.start(); code != 0 {
@@ -321,7 +334,6 @@ func TestStartScreen(t *testing.T) {
 }
 
 func TestNavigation(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 12)
 	w.scr.Script().
 		Key(kDown).Snap("on docs").
@@ -362,7 +374,6 @@ func TestNavigation(t *testing.T) {
 }
 
 func TestSwitchingPanels(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 12)
 	w.write("right/r.txt", "r")
 	w.scr.Script().
@@ -386,7 +397,6 @@ func TestSwitchingPanels(t *testing.T) {
 }
 
 func TestSwapPanels(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 12)
 	w.scr.Script().Key(kDown, tty.CtrlKey('u')).Snap("swapped").Key(kQuit)
 	w.start()
@@ -403,7 +413,6 @@ func TestSwapPanels(t *testing.T) {
 }
 
 func TestMarking(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 12)
 	w.scr.Script().
 		Key(kDown, tty.Named(tty.KeyInsert), tty.Char(' ')).Snap("two").
@@ -464,7 +473,6 @@ func TestHiddenFiles(t *testing.T) {
 }
 
 func TestCopy(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 14)
 	w.scr.Script().
 		Key(kDown, kDown).
@@ -529,7 +537,6 @@ func TestCopyToATypedName(t *testing.T) {
 }
 
 func TestCopyMarkedFiles(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 14)
 	w.scr.Script().
 		Key(kDown, tty.Char(' '), tty.Char(' ')). // docs and a.txt
@@ -567,7 +574,6 @@ func TestCopyCancelled(t *testing.T) {
 }
 
 func TestCopyConflict(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 16)
 	w.write("right/a.txt", "old")
 	w.scr.Script().
@@ -610,7 +616,6 @@ func TestCopyConflictAnswersForAll(t *testing.T) {
 }
 
 func TestMove(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 14)
 	w.scr.Script().
 		Key(kDown, kDown).
@@ -628,7 +633,6 @@ func TestMove(t *testing.T) {
 }
 
 func TestRename(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 14)
 	w.scr.Script().
 		Key(kDown, kDown).
@@ -646,7 +650,6 @@ func TestRename(t *testing.T) {
 }
 
 func TestMakeDirectory(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 14)
 	sep := string(filepath.Separator)
 	w.scr.Script().
@@ -681,7 +684,6 @@ func TestMakeDirectory(t *testing.T) {
 }
 
 func TestDelete(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 14)
 	w.scr.Script().
 		Key(kDown, kDown).
@@ -717,7 +719,6 @@ func TestDelete(t *testing.T) {
 }
 
 func TestDeleteMarkedFiles(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 14)
 	w.scr.Script().
 		Key(kDown, tty.Char(' '), tty.Char(' ')).
@@ -1013,7 +1014,6 @@ func TestTerminalThatCannotBeTakenBack(t *testing.T) {
 }
 
 func TestEditShowsWhatTheEditorDid(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 12)
 	w.run = func(argv []string) error {
 		return os.WriteFile(argv[len(argv)-1], []byte(strings.Repeat("x", 300)), 0o644)
@@ -1043,7 +1043,6 @@ func TestReload(t *testing.T) {
 }
 
 func TestProgressIsShownWhileCopying(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 16)
 	w.scr.Script().
 		Key(kDown, tty.Char(' '), tty.Char(' '), tty.Char(' ')).
@@ -1081,7 +1080,6 @@ func TestQuickWorkShowsNoProgress(t *testing.T) {
 }
 
 func TestStoppingACopy(t *testing.T) {
-	unixPictures(t)
 	for answer, finished := range map[string]bool{"s": false, "c": true, "\x1b": true} {
 		w := newWorld(t, 80, 16)
 		w.scr.Script().
@@ -1198,7 +1196,6 @@ func TestScreenSizes(t *testing.T) {
 }
 
 func TestLongNamesInTheStatusLine(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 60, 12)
 	w.write("left/a-rather-long-name-for-a-file-of-this-kind.tar.gz", "x")
 	w.scr.Script().Key(kDown, kDown).Snap("long").Key(kQuit)
@@ -1210,7 +1207,6 @@ func TestLongNamesInTheStatusLine(t *testing.T) {
 }
 
 func TestLinkInTheStatusLine(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 12)
 	if err := os.Symlink("docs", w.path("left/zz-link")); err != nil {
 		t.Skipf("symbolic links are not available: %v", err)
@@ -1238,7 +1234,6 @@ func TestTerminalGoesAway(t *testing.T) {
 }
 
 func TestDirectoriesFromTheCommandLine(t *testing.T) {
-	unixPictures(t)
 	t.Run("none: both panels show the working directory", func(t *testing.T) {
 		w := newWorld(t, 80, 12)
 		t.Chdir(w.left)
@@ -1609,7 +1604,6 @@ func TestTypedPathsAreTrimmed(t *testing.T) {
 }
 
 func TestMakeDirectoryElsewhereLeavesTheCursorAlone(t *testing.T) {
-	unixPictures(t)
 	w := newWorld(t, 80, 14)
 	sep := string(filepath.Separator)
 	w.scr.Script().

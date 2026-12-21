@@ -17,10 +17,14 @@ import (
 // then told what is the matter with the name.
 func TestDeleteANameThatWindowsCannotReach(t *testing.T) {
 	w := newWorld(t, 120, 14)
-	// The prefix makes Windows take the name as it is written.
-	if err := os.WriteFile(`\\?\`+w.path("left/report."), []byte("odd"), 0o644); err != nil {
+	// The prefix makes Windows take the name as it is written. Without it
+	// the file could not be removed again either, and the directory of the
+	// test would stay behind.
+	odd := `\\?\` + w.path("left/report.")
+	if err := os.WriteFile(odd, []byte("odd"), 0o644); err != nil {
 		t.Skipf("cannot make a file whose name ends in a dot: %v", err)
 	}
+	t.Cleanup(func() { os.Remove(odd) })
 	names := func() []string {
 		entries, err := os.ReadDir(w.left)
 		if err != nil {

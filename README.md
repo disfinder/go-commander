@@ -203,8 +203,9 @@ These file systems keep no permissions and no links, and take `Readme` and `READ
 one name. Under Linux a file on them has not even a number that lasts. That is why the
 tests of copy, move and delete also run on a FAT volume.
 
-- A copy to such a disk loses its permissions, and that is not reported. A link cannot be
-  put there, and that is.
+- A copy to such a disk loses its permissions, and that is not reported. Under Linux a
+  link cannot be put there, and that is reported, for each link. (macOS writes a file
+  there that it then treats as a link.)
 - On macOS the system keeps what such a disk has no place for in a second file, named
   `._name`, next to each file. To `gocmd` these are files like any other: it lists them
   with the hidden files, and copies and deletes them as it finds them. On a Mac the tests

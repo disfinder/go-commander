@@ -676,8 +676,12 @@ func TestMakeDirectory(t *testing.T) {
 	// The cursor goes to the new directory, or to the top of what was made.
 	contains(t, status(w.snap("made")), "  new/")
 	contains(t, status(w.snap("nested")), "  deep/")
-	contains(t, w.snap("failed"), "╭ Cannot create the directory ╮", "│ ~/left/a.txt ")
-	containsFold(t, w.snap("failed"), "│ not a directory ")
+	// Why it cannot be created, each system says in its own words.
+	err := os.MkdirAll(w.path("left/a.txt"), 0o777)
+	if err == nil {
+		t.Fatalf("a directory was made where a file is")
+	}
+	contains(t, w.snap("failed"), "╭ Cannot create the directory ", "│ ~/left/a.txt ", "│ "+fsops.Reason(err)+" ")
 	if w.file("left/a.txt") != "alpha" {
 		t.Errorf("the file that was in the way was harmed")
 	}
@@ -1372,8 +1376,7 @@ func TestSkinOption(t *testing.T) {
 		}
 
 		// The lines of the skin, and its colours.
-		sep := string(filepath.Separator)
-		contains(t, line(w.snap("start"), 0), "+ ~"+sep+"left ====", "=++ ~"+sep+"right ===")
+		contains(t, line(w.snap("start"), 0), "+ ~/left ====", "=++ ~/right ===")
 		contains(t, line(w.snap("start"), 3), "! docs/")
 		lightgray, blue, black := tty.Palette(7), tty.Palette(4), tty.Palette(0)
 		for name, check := range map[string]struct {
@@ -1637,8 +1640,7 @@ func TestScreenWhereLineCharactersAreWide(t *testing.T) {
 	w.start()
 
 	start := w.snap("start")
-	sep := string(filepath.Separator)
-	contains(t, line(start, 0), "+ ~"+sep+"left ---", "-++ ~"+sep+"right ---")
+	contains(t, line(start, 0), "+ ~/left ---", "-++ ~/right ---")
 	// The name that does not fit is cut with the ellipsis, which is wide
 	// here, and the row still ends where the frame is.
 	contains(t, start, "|", Ellipsis)

@@ -201,7 +201,10 @@ cat >"$work/killrun" <<'SCRIPT'
 stty -g >"$1/stty-before"
 sh -c 'echo $$ >"$1/pid"; exec env HOME="$2" "$3" "$2/left" "$2/right"' sh "$1" "$2" "$3"
 echo "KILLED_EXIT=$?"
-stty -g >"$1/stty-after"
+# The file gets its name once it is complete. Under its name from the start
+# it would be there, and empty, before the settings are written into it.
+stty -g >"$1/stty-after.part"
+mv "$1/stty-after.part" "$1/stty-after"
 cat
 SCRIPT
 chmod +x "$work/killrun"

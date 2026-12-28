@@ -24,7 +24,7 @@ const (
 	// Name is the name of the program.
 	Name = "gocmd"
 	// Version is the version of the program.
-	Version = "0.1.0-dev"
+	Version = "1.0.0"
 )
 
 // System is what the program needs from the world around it. A field that is

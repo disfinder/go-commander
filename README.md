@@ -26,8 +26,9 @@ since the 1980s, so anyone who has used one will find their way around.
 The goal is one code base that builds for every operating system and CPU architecture that
 Go supports, with no C code.
 
-**Status:** version 0.1.0-dev. It has many tests but has had little use so far, and it is
-a program that moves and deletes files. Keep backups of what you point it at.
+**Status:** version 1.0.0, the first release. It has many tests but has had little use so
+far, and it is a program that moves and deletes files. Keep backups of what you point it
+at.
 
 ## What it does
 
@@ -141,8 +142,8 @@ With Go 1.26 or newer:
 
     go install github.com/disfinder/go-commander/cmd/gocmd@latest
 
-This puts `gocmd` where Go puts programs, `$(go env GOPATH)/bin`. There are no packaged
-releases yet.
+This builds the latest release from its source and puts `gocmd` where Go puts programs,
+`$(go env GOPATH)/bin`. There are no ready-made binaries or packages yet.
 
 ## Building
 
